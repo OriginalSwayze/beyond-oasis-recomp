@@ -1,0 +1,26 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Beyond Oasis",
+  "wikidata": "Q1275724",
+  "system": "Genesis",
+  "type": "recomp",
+  "status": "released",
+  "targets": ["Windows"],
+  "approach": "Static recompilation of the 68000 code to C, with a native PC runtime; built from your own ROM",
+  "started": "2026-10-29",
+  "original": [
+    { "region": "USA", "sha1": "2944910c07c02eace98c17d78d07bef7859d386a" },
+    { "region": "Europe", "sha1": "178ef742dad227d4128fa81dddb116bad0cabe1d" },
+    { "region": "France", "sha1": "677e1fbf2f6f90dd5a016f3bd5f305547249205a" },
+    { "region": "Germany", "sha1": "a82ffb7c4bf4b0f89f42a9cdc6600bc5bac1c854" },
+    { "region": "Spain", "sha1": "0fcc02355176e1c96043f4d827a3ff88d2d272df" },
+    { "region": "Japan", "sha1": "54296f5cf1917c568bb29b0086641c282b8884bd" }
+  ],
+  "maintainers": [
+    { "name": "OriginalSwayze", "link": "https://github.com/OriginalSwayze" }
+  ],
+  "links": [
+    { "label": "Releases", "url": "https://github.com/OriginalSwayze/beyond-oasis-recomp/releases" }
+  ],
+  "notes": "Also sold as The Story of Thor. Plays in every language the game came out in. No game data is included: any one of the ROMs listed is enough."
+}
