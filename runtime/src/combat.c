@@ -7,7 +7,8 @@
  * (types $0032, $003C) is never an enemy.
  *
  * Numbers and bars live in the same world coordinates as fx.c's particles (picture
- * positions plus the camera), placed over the sprites the enemy drew (motion.c). */
+ * positions plus the camera). A bar hangs from the point the game places the enemy at
+ * (motion.c), not from the sprites it draws, whose outline jumps with every step and swing. */
 #include "combat.h"
 
 #include <math.h>
@@ -32,6 +33,11 @@ typedef struct {
     uint16_t type, hp, max;
     float x0, y0, x1, y1;               /* its sprites' box, world coordinates */
     bool boxed;
+    float ax, ay;                       /* the bar: the middle of its underside, world coordinates */
+    float top;                          /* how far above the enemy's point its sprites reach, settled */
+    float width;                        /* of its sprites, settled */
+    int unseen;                         /* frames since it last drew a sprite */
+    int sprite;                         /* one of its sprites this frame, or -1 */
     int bar_age;                        /* frames since it was last hurt; <0: no bar */
     float shown;                        /* the bar's pale part, catching up with the health */
 } Slot;
@@ -68,6 +74,19 @@ static void add_number(const Slot *s, int value, bool big) {
     n->value = value; n->age = 0; n->big = big;
 }
 
+/* Moves a slot's bar to where its enemy is now. Its height and width follow the sprites
+ * slowly (at once for a new enemy), so a step or a swing does not shake the bar. */
+static void settle(Slot *s, int sprite, float px, float py, bool at_once) {
+    float top = py - s->y0, width = s->x1 - s->x0;
+    s->sprite = sprite;
+    if (at_once) { s->top = top; s->width = width; }
+    else {
+        s->top += (top - s->top) * .06f;
+        s->width += (width - s->width) * .06f;
+    }
+    s->ax = px; s->ay = py - s->top;
+}
+
 void combat_frame(const HdFrame *f, bool world, float cam_x, float cam_y, bool live) {
     if (live) { session_s += machine_frame_s(); total.play_s += machine_frame_s(); }
     for (int i = 0; i < nnumbers; ) {          /* numbers rise and go */
@@ -77,6 +96,7 @@ void combat_frame(const HdFrame *f, bool world, float cam_x, float cam_y, bool l
     /* Where each object's sprites are this frame. */
     float bx0[SLOTS], by0[SLOTS], bx1[SLOTS], by1[SLOTS];
     bool boxed[SLOTS] = { false };
+    int spr[SLOTS], px[SLOTS], py[SLOTS];
     for (int k = 0; k < 80; k++) {
         const HdSprite *s = &f->sprites[k];
         uint32_t obj;
@@ -85,7 +105,8 @@ void combat_frame(const HdFrame *f, bool world, float cam_x, float cam_y, bool l
         if (obj < MAIN_LIST || obj >= MAIN_LIST + SLOTS * OBJ_SIZE || (obj - MAIN_LIST) % OBJ_SIZE) continue;
         int i = (int)(obj - MAIN_LIST) / OBJ_SIZE;
         float x0 = s->x + f->extra + cam_x, y0 = s->y + cam_y, x1 = x0 + s->w, y1 = y0 + s->h;
-        if (!boxed[i]) { bx0[i] = x0; by0[i] = y0; bx1[i] = x1; by1[i] = y1; boxed[i] = true; }
+        if (!boxed[i] && !motion_entry_anchor(k, &px[i], &py[i])) continue;
+        if (!boxed[i]) { spr[i] = k; bx0[i] = x0; by0[i] = y0; bx1[i] = x1; by1[i] = y1; boxed[i] = true; }
         else { bx0[i] = fminf(bx0[i], x0); by0[i] = fminf(by0[i], y0); bx1[i] = fmaxf(bx1[i], x1); by1[i] = fmaxf(by1[i], y1); }
     }
     uint16_t hp_now = peek16(0x1A72), spirit_now = peek16(MAIN_LIST + OBJ_SIZE);
@@ -99,9 +120,16 @@ void combat_frame(const HdFrame *f, bool world, float cam_x, float cam_y, bool l
         if (!have_last || type != s->type || !enemy) {
             /* A new object in this slot (or none): its health now is its full health. */
             s->type = type; s->hp = s->max = hp; s->bar_age = -1; s->shown = 1;
-            if (!boxed[i]) s->boxed = false;
+            s->boxed = boxed[i];
+            s->unseen = 0;
+            s->sprite = -1;
+            if (boxed[i]) settle(s, spr[i], px[i] + f->extra + cam_x, py[i] + cam_y, true);
             continue;
         }
+        /* Enemies blink while hurt: the bar stays where it was until they draw again. */
+        s->sprite = -1;
+        if (boxed[i]) { settle(s, spr[i], px[i] + f->extra + cam_x, py[i] + cam_y, s->unseen > 8); s->unseen = 0; }
+        else s->unseen++;
         if (hp > s->max) s->max = hp;
         if (hp < s->hp && world && s->boxed) {
             int d = s->hp - hp;
@@ -114,7 +142,7 @@ void combat_frame(const HdFrame *f, bool world, float cam_x, float cam_y, bool l
                 if (kill) rumble(.45f, .7f, 150); else rumble(.2f, .45f, 80);
             }
             s->bar_age = 0;
-        } else if (s->bar_age >= 0 && ++s->bar_age > 150) s->bar_age = -1;
+        } else if (s->bar_age >= 0 && (s->bar_age += hp ? 1 : 4) > 150) s->bar_age = -1;   /* soon gone once it is beaten */
         float ratio = s->max ? (float)hp / s->max : 0;
         s->shown = s->shown > ratio ? fmaxf(ratio, s->shown - .012f) : ratio;
         s->hp = hp;
@@ -182,10 +210,15 @@ void combat_draw(uint32_t *px, int w, int h, const HdPost *p) {
     if (settings.combat_info == 2)
         for (int i = FIRST_ENEMY; i < SLOTS; i++) {
             const Slot *e = &slots[i];
-            if (e->bar_age < 0 || !e->boxed || !e->max) continue;
+            if (e->bar_age < 0 || !e->boxed || !e->max || e->unseen > 8) continue;
             int a = e->bar_age > 120 ? (150 - e->bar_age) * 256 / 30 : 256;
-            float bw = fminf(fmaxf(e->x1 - e->x0, 16), 28);
-            float x = ((e->x0 + e->x1) / 2 - bw / 2 - p->cam_x) * s, y = (e->y0 - 5 - p->cam_y) * s;
+            float bw = roundf(fminf(fmaxf(e->width, 16), 28)), dx = 0, dy = 0;
+            /* Where the picture shows the enemy: glides with its sprites between ticks. */
+            if (e->sprite >= 0) hd_sprite_offset(e->sprite, &dx, &dy);
+            else { dx = -hd_cam_dx; dy = -hd_cam_dy; }
+            float x = floorf((e->ax + dx - bw / 2 - p->cam_x) * s + .5f), y = floorf((e->ay + dy - 5 - p->cam_y) * s + .5f);
+            if (x + bw * s <= 0 || x >= w || y >= h || y + e->top * s <= 0) continue;   /* out of the picture */
+            if (y < 2 * s) y = 2 * s;       /* a tall enemy at the top: the bar stays in the picture */
             int iw = (int)(bw * s), ih = 2 * u;
             float ratio = (float)e->hp / e->max;
             uint32_t c = ratio > .5f ? 0x6EDC5A : ratio > .25f ? 0xF0C83C : 0xE6463A;
@@ -210,14 +243,14 @@ void combat_draw(uint32_t *px, int w, int h, const HdPost *p) {
             float rise = 14 * (1 - expf(-n->age / 10.f));
             int a = n->age > 38 ? (54 - n->age) * 256 / 16 : 256;
             int uu = n->big ? u * 2 : u;
-            float tx = (n->x - p->cam_x) * s - digits_width(text, uu) / 2, ty = (n->y - rise - p->cam_y) * s - 5 * uu;
+            float tx = (n->x - p->cam_x - hd_cam_dx) * s - digits_width(text, uu) / 2, ty = (n->y - rise - p->cam_y - hd_cam_dy) * s - 5 * uu;
             draw_digits(px, w, h, text, tx, ty, uu, n->big ? 0xFFD24A : 0xFFFFFF, a);
         }
     if (settings.play_timer) {
         int t = (int)session_s;
         char text[16];
         snprintf(text, sizeof text, "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60);
-        draw_digits(px, w, h, text, w - digits_width(text, u) - 8 * s, 8 * s, u, 0xFFF1D0, 230);
+        draw_digits(px, w, h, text, w - digits_width(text, u) - 8 * s, h - 13 * s, u, 0xFFF1D0, 230);   /* the bars have the upper corners */
     }
 }
 

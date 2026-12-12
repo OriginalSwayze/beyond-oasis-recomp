@@ -29,6 +29,7 @@
 #include "text.h"
 #include <SDL.h>
 #include "m68k.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -220,16 +221,36 @@ static void apply_settings(void) {
     hd_texpack = texpack_count() > 0;
 }
 
-/* The finishing steps for this frame (hd_post), with the camera from the game's RAM: the
- * plane A layer struct at $FF1716 holds it (+00 x, +04 y) while a map layer is active. */
+/* The camera of the picture on screen. The game's own (the plane A layer struct at $FF1716:
+ * +00 x, +04 y) is a tick or two ahead of it while the view scrolls, up to 8 pixels, so it is
+ * followed by the scroll the VDP showed and set to the game's when both have come to rest. */
+static struct { bool valid; float x, y; int hs, vs, still; } cam;
+
+static int scroll_step(int d) { return ((d + 128) & 255) - 128; }
+
+static void follow_camera(bool world) {
+    const uint8_t *layer = bus.ram + 0x1716;
+    static float was_x, was_y;
+    float gx = (float)(int16_t)(layer[0] << 8 | layer[1]), gy = (float)(int16_t)(layer[4] << 8 | layer[5]);
+    int mid = hd_frame.h / 2, hs = hd_frame.hscroll[0][mid], vs = hd_frame.vscroll[0][mid];
+    int dx = -scroll_step(hs - cam.hs), dy = scroll_step(vs - cam.vs);
+    cam.still = dx || dy || gx != was_x || gy != was_y ? 0 : cam.still + 1;
+    cam.hs = hs; cam.vs = vs; was_x = gx; was_y = gy;
+    cam.x += dx; cam.y += dy;
+    bool lost = abs(dx) > 24 || abs(dy) > 24 || fabsf(cam.x - gx) > 24 || fabsf(cam.y - gy) > 24;
+    if (!world || !cam.valid || lost || cam.still >= 8) { cam.x = gx; cam.y = gy; }
+    cam.valid = world;
+}
+
+/* The finishing steps for this frame (hd_post). */
 static HdPost finishing(int scale, float t) {
     const uint8_t *layer = bus.ram + 0x1716;
     HdPost p = { .sharpen = settings.sharpen, .lighting = settings.lighting, .elements = settings.elements,
                  .footsteps = settings.footsteps, .t = t, .scale = scale < 1 ? 1 : scale, .extra = vdp_opts.extra_width,
                  .hdr = settings.hdr, .dynlight = settings.dynlight };
     p.world = (layer[0x27] & 1) && !vdp_opts.mask_sides;
-    p.cam_x = (float)(int16_t)(layer[0] << 8 | layer[1]);
-    p.cam_y = (float)(int16_t)(layer[4] << 8 | layer[5]);
+    p.cam_x = cam.valid ? cam.x : (float)(int16_t)(layer[0] << 8 | layer[1]);
+    p.cam_y = cam.valid ? cam.y : (float)(int16_t)(layer[4] << 8 | layer[5]);
     return p;
 }
 
@@ -237,6 +258,7 @@ static HdPost finishing(int scale, float t) {
  * combat info, stats and the auto-map look at the frame too. `live` is false while
  * rewinding and in headless runs: nothing is counted or felt then. */
 static void fx_after_frame(bool live) {
+    follow_camera((bus.ram[0x1716 + 0x27] & 1) && !vdp_opts.mask_sides);
     HdPost here = finishing(1, 0);
     fx_game_frame(&hd_frame, here.world, here.cam_x, here.cam_y);
     combat_frame(&hd_frame, here.world, here.cam_x, here.cam_y, live);

@@ -24,6 +24,7 @@ typedef struct {
     bool drawn;
     int  rank;                          /* position in the sprite list walk: lower is in front */
     int  x, y, w, h;                    /* screen position (x from the left of the 320 area) and size */
+    int  hud_dx;                        /* widescreen: how far it was moved to the picture's edge (in x already) */
     uint16_t attr;
     bool player;                        /* drawn by the player character's object */
     bool item;                          /* a dropped item: gives no spirit particles (fx.c decides, after each game frame) */
@@ -67,6 +68,11 @@ extern int hd_w, hd_h;
 void  hd_frame_done(void);
 void  hd_compose_at(int scale, float frac);
 float hd_motion_t(float frac);
+/* The picture last composed shows a moment between two ticks: how far its camera is from
+ * the newest frame's (add to the game's camera), and how far sprite i is from its place in
+ * that frame, in game pixels. What is drawn over the picture (particles, bars) goes by these. */
+extern float hd_cam_dx, hd_cam_dy;
+void  hd_sprite_offset(int i, float *dx, float *dy);
 /* The newest frame drawn sprite by sprite, as smooth motion draws it, with nothing moving
  * (for checking it against hd_compose()). */
 void  hd_compose_sprites(int scale);

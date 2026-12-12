@@ -114,7 +114,7 @@ void motion_reset(void) {
 /* The entry as the VDP shows it: y, x and pattern match (the link may differ). */
 static bool same_entry(const uint8_t *e, const HdSprite *s) {
     int y = ((e[0] << 8 | e[1]) & 0x3FF) - 128, x = ((e[6] << 8 | e[7]) & 0x1FF) - 128;
-    return y == s->y && x == s->x && (e[4] << 8 | e[5]) == s->attr;
+    return y == s->y && x == s->x - s->hud_dx && (e[4] << 8 | e[5]) == s->attr;
 }
 
 static const Tick *shown_tick(const HdFrame *f) {
@@ -156,6 +156,15 @@ bool motion_entry_owner(int i, uint32_t *object, uint16_t *kind) {
     if (!t || i < 0 || i >= t->count || t->anchor[i] < 0) return false;
     *object = t->anchors[t->anchor[i]].object;
     *kind = t->anchors[t->anchor[i]].kind;
+    return true;
+}
+
+bool motion_entry_anchor(int i, int *x, int *y) {
+    const Tick *t = NULL;
+    for (int r = 0; r < 4; r++) if (ring[r].serial && (!t || ring[r].serial > t->serial)) t = &ring[r];
+    if (!t || i < 0 || i >= t->count || t->anchor[i] < 0) return false;
+    *x = t->anchors[t->anchor[i]].x - 128;
+    *y = t->anchors[t->anchor[i]].y - 128;
     return true;
 }
 

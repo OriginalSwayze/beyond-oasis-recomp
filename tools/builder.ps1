@@ -7,11 +7,12 @@
 #   2. asks for the ROM and checks it is Beyond Oasis (USA)
 #   3. recompiles the ROM to C and builds the game
 #   4. puts a "Beyond Oasis" shortcut on the desktop
-# Run it again after updating the source to rebuild. -NoSystemTools ignores tools already on
+# Once the game is built, running it again just starts the game (so a game launcher can point
+# at the .bat); after an update it rebuilds first. -Rebuild builds in any case. -NoSystemTools ignores tools already on
 # PATH and uses (or downloads) the portable ones; -NoShortcut leaves the desktop alone;
 # -Unattended (for testing) answers yes to the download, never starts the game or waits
 # for Enter, and needs the ROM already picked (local.json).
-param([switch]$NoSystemTools, [switch]$NoShortcut, [switch]$Unattended)
+param([switch]$NoSystemTools, [switch]$NoShortcut, [switch]$Unattended, [switch]$Rebuild)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -30,6 +31,28 @@ function Ask($question) {
     if ($Unattended) { return $true }
     $a = Read-Host "$question [Y/n]"
     return ($a -eq '' -or $a -match '^[Yy]')
+}
+
+# ---- Already built? --------------------------------------------------------------------
+$Build = Join-Path $Root 'build\cmake'
+$Exe = Join-Path $Build 'BeyondOasis.exe'
+$Stamp = Join-Path $Build 'built-from.txt'
+
+# The source the game is built from, as one line: each file's path, size and time, hashed.
+# An update unzipped over the folder changes it.
+function SourceStamp {
+    $files = @(Get-Item (Join-Path $Root 'CMakeLists.txt')) +
+             @(Get-ChildItem -Recurse -File (Join-Path $Root 'runtime'), (Join-Path $Root 'config'), (Join-Path $Root 'tools'))
+    $list = ($files | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($Root.Length)) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) -join "`n"
+    $sha = [Security.Cryptography.SHA256]::Create()
+    return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($list))).Replace('-', '')
+}
+
+if (-not $Unattended -and -not $Rebuild -and (Test-Path $Exe) -and (Test-Path $Stamp)) {
+    if (([IO.File]::ReadAllText($Stamp)).Trim() -eq (SourceStamp)) {
+        Start-Process -FilePath $Exe -WorkingDirectory $Build
+        exit 0
+    }
 }
 
 # ---- 1. Tools ------------------------------------------------------------------------
@@ -145,14 +168,15 @@ function Main {
     Step 'Recompiling and building (a few minutes the first time)'
     & node tools/disasm.mjs | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail 'The disassembler failed (see above).' }
-    $build = Join-Path $Root 'build\cmake'
+    $build = $Build
     if (-not (Test-Path (Join-Path $build 'build.ninja'))) {
         & cmake -S . -B build/cmake -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
         if ($LASTEXITCODE -ne 0) { Fail 'CMake could not configure the build (see above).' }
     }
     & cmake --build build/cmake
     if ($LASTEXITCODE -ne 0) { Fail 'The build failed (see above).' }
-    $exe = Join-Path $build 'BeyondOasis.exe'
+    $exe = $Exe
+    [IO.File]::WriteAllText($Stamp, (SourceStamp))
 
     # The game remembers its ROM in settings.ini; set it there rather than in the shortcut,
     # so moving the ROM later only needs picking it again in the game.
@@ -175,11 +199,11 @@ function Main {
     Step 'Done'
     Say "The game:          $exe"
     Say "Desktop shortcut:  $lnk"
-    Say 'Saves, states and settings.ini live next to the game. Run the builder again after updating to rebuild.'
-    if (-not $Unattended -and (Ask 'Play now?')) { Start-Process -FilePath $exe -WorkingDirectory $build }
+    Say 'Saves, states and settings.ini live next to the game. Run this again to play; after an update it rebuilds first.'
+    if (-not $Unattended -and (Ask 'Play now?')) { Start-Process -FilePath $exe -WorkingDirectory $build; $script:Started = $true }
 }
 
 try { Main; $code = 0 }
 catch { Write-Host ''; Write-Host $_.Exception.Message -ForegroundColor Red; $code = 1 }
-if (-not $Unattended) { Read-Host 'Press Enter to close' | Out-Null }
+if (-not $Unattended -and -not $Started) { Read-Host 'Press Enter to close' | Out-Null }
 exit $code

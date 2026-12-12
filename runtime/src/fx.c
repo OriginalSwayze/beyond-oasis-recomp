@@ -58,38 +58,64 @@ static void spawn(int kind, float x, float y) {
 }
 
 /* ---- Footsteps ---------------------------------------------------------------------------- *
- * Where Ali walks (his sprites' box, from the renderer), the ground under his feet decides
+ * Where Ali walks (the point the game places him at, between his feet), the ground under his feet decides
  * what he kicks up: water splashes (a ring and drops), grass gives bits of green that hop
  * away, anything else a puff of dust in the ground's own colour. */
 static float feet_x, feet_y;
 static bool have_feet;
 static int step_clock;
 
-static uint32_t ground_at(const HdFrame *f, int x, int y) {
+static uint32_t ground_at(const HdFrame *f, int x, int y, bool *wet) {
+    *wet = false;
     if (x < 0 || y < 0 || x >= f->w || y >= f->h) return 0;
     uint32_t a = f->a[y][x], b = f->b[y][x];
     bool ao = (a >> 16) & 0x0F, ah = (a >> 16) & 0x40, bo = (b >> 16) & 0x0F, bh = (b >> 16) & 0x40;
     uint32_t top = ao && (ah || !(bo && bh)) ? a : bo ? b : 0;
+    /* Water is blue well above both red and green (the dungeons' grey-blue stone is not). */
+    int r = (top >> 1) & 7, g = (top >> 5) & 7, b3 = (top >> 9) & 7;
+    *wet = b3 >= 3 && b3 >= r + 2 && b3 >= g + 2;
     return top ? vdp_color_raw((uint16_t)top) : 0;
 }
 
+/* Where the game places Ali in this frame, in picture coordinates. */
+static bool feet_at(const HdFrame *f, float *x, float *y) {
+    for (int i = 0; i < 80; i++) {
+        int ax, ay;
+        if (!f->sprites[i].drawn || !f->sprites[i].player || !motion_entry_anchor(i, &ax, &ay)) continue;
+        *x = (float)(ax + f->extra); *y = (float)ay;
+        return true;
+    }
+    return false;
+}
+
 static void footsteps(const HdFrame *f, float cam_x, float cam_y) {
-    if (!vdp_player_w) { have_feet = false; return; }
-    float sx = vdp_player_x + vdp_player_w / 2.f + f->extra, sy = vdp_player_y + vdp_player_h - 3.f;
+    float sx, sy;
+    if (!feet_at(f, &sx, &sy)) { have_feet = false; return; }
     float wx = sx + cam_x, wy = sy + cam_y;
     bool moving = have_feet && fabsf(wx - feet_x) + fabsf(wy - feet_y) > .4f && fabsf(wx - feet_x) + fabsf(wy - feet_y) < 12;
+    float mx = wx - feet_x, my = wy - feet_y, len = fabsf(mx) + fabsf(my);
     feet_x = wx; feet_y = wy; have_feet = true;
-    if (!moving || ++step_clock % 7) return;
-    uint32_t c = ground_at(f, (int)sx, (int)sy + 2);
-    if (!c) return;
-    int r = (int)((c >> 16) & 255), g = (int)((c >> 8) & 255), b = (int)(c & 255);
-    int kind = b > r + 40 && b > g + 10 ? RING : g > r + 25 && g > b + 25 ? GRASS : DUST;
-    int n = kind == RING ? 1 : 3;
+    if (!moving || ++step_clock % 4) return;        /* he moves every other frame: about 8 steps a second */
+    /* The ground's colour over a few pixels: one could be a crack or a blade of grass. */
+    int r = 0, g = 0, b = 0, found = 0, water = 0;
+    for (int dy = -3; dy <= 3; dy += 3)
+        for (int dx = -6; dx <= 6; dx += 3) {
+            bool wet;
+            uint32_t c = ground_at(f, (int)sx + dx, (int)sy + dy, &wet);
+            if (!c) continue;
+            r += (int)((c >> 16) & 255); g += (int)((c >> 8) & 255); b += (int)(c & 255);
+            found++; water += wet;
+        }
+    if (!found) return;
+    r /= found; g /= found; b /= found;
+    int kind = water * 2 > found ? RING : g > r + 20 && g > b + 25 ? GRASS : DUST;
+    int n = kind == RING ? 1 : 4;
+    if (kind != RING) { wx -= mx / len * 7; wy += 2 - my / len * 5; }    /* behind him, not over his legs */
     for (int k = 0; k < n; k++) {
         if (nparts >= MAX_PARTICLES) return;
         spawn(kind, wx + (frand() - .5f) * 6, wy + (frand() - .5f) * 2);
         Particle *p = &parts[nparts - 1];
-        p->r = (uint8_t)(r + (255 - r) / 3); p->g = (uint8_t)(g + (255 - g) / 3); p->b = (uint8_t)(b + (255 - b) / 3);
+        p->r = (uint8_t)((r + 255) / 2); p->g = (uint8_t)((g + 255) / 2); p->b = (uint8_t)((b + 255) / 2);
     }
     if (kind == RING) for (int k = 0; k < 3; k++) spawn(DROP, wx + (frand() - .5f) * 6, wy);
 }
@@ -267,7 +293,7 @@ static void particle_band(void *ctx, int ya, int yb) {
     for (int i = 0; i < nparts; i++) {
         const Particle *q = &parts[i];
         float life = 1 - (float)q->age / q->life;
-        float x = (q->x - p->cam_x) * s, y = (q->y - p->cam_y) * s;    /* made from picture positions: the sides are in */
+        float x = (q->x - p->cam_x - hd_cam_dx) * s, y = (q->y - p->cam_y - hd_cam_dy) * s;    /* made from picture positions: the sides are in */
         switch (q->kind) {
         case EMBER: dot(px, w, ya, yb, x, y, s * 1.3f, 255, (int)(120 + 100 * life), 40, .9f * life, true); break;
         case DROP:  dot(px, w, ya, yb, x, y, s * 1.0f, 150, 220, 255, .8f * life, true); break;

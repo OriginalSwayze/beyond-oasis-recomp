@@ -482,22 +482,28 @@ float hd_time;
  * blue (its blue well above its red and green), in runs at least five pixels wide so blue
  * details on land are left out. Under no sprite, a water pixel ripples in brightness,
  * sparkles at points fixed in the world (from the plane's scroll), glints that drift along
- * the crests, foams where it meets the shore or a character standing in it (the foam laps
- * in and out), and reflects the sprites above it: mirrored at the water's top edge, or at
- * a character's feet, rippling, fading with the distance and tinted by the water. */
+ * the crests, foams lightly where it meets the shore (the foam laps in and out), and
+ * reflects the sprites above it: mirrored at the water's top edge, or at a character's
+ * feet, rippling, fading with the distance and tinted by the water.
+ *
+ * The map of the water belongs to the newest game frame; a picture between two ticks shows
+ * the planes part of the way there, so compose_band looks each pixel up where the planes
+ * are in that picture. Only the sprites' part is made for every picture. */
 bool hd_water;
-static uint8_t *water_map;              /* per game pixel: 0 land, else the rows up to the edge (capped) */
-static uint8_t *water_edge;             /* per game pixel: how far to the nearest edge, any side (capped) */
+static uint8_t *water_map;              /* per game pixel: 0 land, else the rows up to the land above (capped) */
+static uint8_t *water_edge;             /* per game pixel: how far to the nearest shore, any side (capped) */
 static int8_t *water_wx;                /* per game pixel: which plane (for its scroll) */
+static uint8_t *water_spr;              /* per game pixel of the picture: rows up to a sprite above, 255 none */
 static int water_w, water_h;
 static int8_t wave_lut[256];
 
-/* Blue well above both red and green: the sea and lakes are (0,1,4), (0,2,5), (1,4,6),
- * (2,4,7); the grey-blue stone of the water dungeon's floors, (1,3,4) and (1,2,3), is not,
- * and would otherwise ripple, sparkle and foam along every crack. */
+/* Blue well above both red and green, with more green than red: the sea and lakes are
+ * (0,1,4), (0,2,5), (1,4,6), (2,4,7). The grey-blue stone of the water dungeon's floors,
+ * (1,3,4) and (1,2,3), is not, nor the purple stone of its rooms under the bridges, (2,2,4):
+ * they would ripple, sparkle and foam along every crack. */
 static inline bool is_water_colour(uint16_t c) {
     int r = (c >> 1) & 7, g = (c >> 5) & 7, b = (c >> 9) & 7;
-    return b >= 3 && b >= r + 2 && b >= g + 2;
+    return b >= 3 && b >= r + 2 && b >= g + 2 && (g > r || r == 0);
 }
 
 /* The plane pixel the VDP would show (ignoring sprites); *plane gets 0 for A, 1 for B. */
@@ -509,25 +515,29 @@ static inline uint32_t plane_top(int line, int x, int *plane) {
     return bo ? b : 0;
 }
 
-static void make_water(int scale, const uint32_t *sprites) {
+/* Once per game frame: where the water is, and its shores. */
+static void make_water_map(void) {
+    static unsigned made_for;
     int w = hd_frame.w, h = hd_frame.h;
     if (w != water_w || h != water_h) {
-        free(water_map); free(water_wx); free(water_edge);
+        free(water_map); free(water_wx); free(water_edge); free(water_spr);
         water_map = malloc((size_t)w * h);
         water_edge = malloc((size_t)w * h);
         water_wx = malloc((size_t)w * h);
+        water_spr = malloc((size_t)w * h);
         water_w = w; water_h = h;
+        made_for = hd_serial - 1;
         for (int i = 0; i < 256; i++) wave_lut[i] = (int8_t)(sinf(i * 6.2831853f / 256) * 127);
     }
-    if (!water_map || !water_wx || !water_edge) return;
+    if (!water_map || !water_wx || !water_edge || !water_spr || made_for == hd_serial) return;
+    made_for = hd_serial;
     for (int y = 0; y < h; y++) {
         uint8_t *m = water_map + (size_t)y * w;
         int8_t *pl = water_wx + (size_t)y * w;
         for (int x = 0; x < w; x++) {
             int plane;
             uint32_t p = plane_top(y, x, &plane);
-            uint32_t s = sprites[(size_t)(y * scale + scale / 2) * hd_w + x * scale + scale / 2];
-            m[x] = ((p >> 16) & 0x0F) && is_water_colour((uint16_t)p) && !((s >> 16) & 0x0F);
+            m[x] = ((p >> 16) & 0x0F) && is_water_colour((uint16_t)p);
             pl[x] = (int8_t)plane;
         }
         /* Runs of at least five, so blue details on land are not water. */
@@ -539,29 +549,47 @@ static void make_water(int scale, const uint32_t *sprites) {
             x = e;
         }
     }
-    /* How far to the nearest edge in any direction (for the foam), 0 on land, capped at 8:
-     * two passes of a chamfer distance over the water. */
-    for (size_t i = 0; i < (size_t)w * h; i++) water_edge[i] = water_map[i] ? 8 : 0;
+    /* How far to the nearest shore in any direction (for the foam), capped at 8: two passes
+     * of a chamfer distance from the land. Thin lines in the water (cracks in its bed, drawn
+     * waves, posts) are no shore: only land at least six pixels across both ways is. */
+    memset(water_edge, 8, (size_t)w * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w;) {
+            if (water_map[(size_t)y * w + x]) { x++; continue; }
+            int e = x;
+            while (e < w && !water_map[(size_t)y * w + e]) e++;
+            if (e - x >= 6 || x == 0 || e == w) memset(water_edge + (size_t)y * w + x, 1, (size_t)(e - x));
+            x = e;
+        }
+    for (int x = 0; x < w; x++)
+        for (int y = 0; y < h;) {
+            if (water_map[(size_t)y * w + x]) { y++; continue; }
+            int e = y;
+            while (e < h && !water_map[(size_t)e * w + x]) e++;
+            bool tall = e - y >= 6 || y == 0 || e == h;
+            for (int k = y; k < e; k++) {
+                uint8_t *v = &water_edge[(size_t)k * w + x];
+                *v = tall && *v == 1 ? 0 : 8;
+            }
+            y = e;
+        }
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             uint8_t *e = &water_edge[(size_t)y * w + x];
-            if (!*e) continue;
             int v = *e;
-            if (x > 0 && water_edge[(size_t)y * w + x - 1] + 1 < v) v = water_edge[(size_t)y * w + x - 1] + 1;
-            if (y > 0 && water_edge[(size_t)(y - 1) * w + x] + 1 < v) v = water_edge[(size_t)(y - 1) * w + x] + 1;
-            if (x == 0 || y == 0) v = v < 8 ? v : 8;
+            if (x > 0 && e[-1] + 1 < v) v = e[-1] + 1;
+            if (y > 0 && e[-w] + 1 < v) v = e[-w] + 1;
             *e = (uint8_t)v;
         }
     for (int y = h - 1; y >= 0; y--)
         for (int x = w - 1; x >= 0; x--) {
             uint8_t *e = &water_edge[(size_t)y * w + x];
-            if (!*e) continue;
             int v = *e;
-            if (x < w - 1 && water_edge[(size_t)y * w + x + 1] + 1 < v) v = water_edge[(size_t)y * w + x + 1] + 1;
-            if (y < h - 1 && water_edge[(size_t)(y + 1) * w + x] + 1 < v) v = water_edge[(size_t)(y + 1) * w + x] + 1;
+            if (x < w - 1 && e[1] + 1 < v) v = e[1] + 1;
+            if (y < h - 1 && e[w] + 1 < v) v = e[w] + 1;
             *e = (uint8_t)v;
         }
-    /* Rows up to the edge above (a sprite in the water is an edge too), 1-60. */
+    /* Rows up to the land above, 1-60. */
     for (int x = 0; x < w; x++) {
         int run = 0;
         for (int y = 0; y < h; y++) {
@@ -572,37 +600,47 @@ static void make_water(int scale, const uint32_t *sprites) {
     }
 }
 
-/* What a water pixel gets that depends only on its game pixel (nx, line): the same for all
- * scale x scale picture pixels of it, so worked out once for them. */
-typedef struct { int nx, d, wave, k, foam, glint, sparkle; } WaterCell;
+static void make_water(int scale, const uint32_t *sprites) {
+    make_water_map();
+    if (!water_map || !water_wx || !water_edge || !water_spr) return;
+    /* Every picture: rows up to the sprite above (characters in the water mirror at their feet). */
+    int w = water_w, h = water_h;
+    for (int y = 0; y < h; y++) {
+        const uint32_t *s = sprites + (size_t)(y * scale + scale / 2) * hd_w + scale / 2;
+        const uint8_t *up = water_spr + (size_t)(y - 1) * w;
+        uint8_t *o = water_spr + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            if ((s[x * scale] >> 16) & 0x0F) o[x] = 0;
+            else o[x] = y == 0 || up[x] >= 60 ? 255 : (uint8_t)(up[x] + 1);
+        }
+    }
+}
 
-static inline void water_cell(WaterCell *w, int nx, int line) {
-    int d = water_map[(size_t)line * water_w + nx];
+/* What a water pixel gets that depends only on its game pixel: the same for all scale x
+ * scale picture pixels of it, so worked out once for them. (nx, line) is where it is in the
+ * newest game frame, d the rows up to the edge above it. */
+typedef struct { int d, wave, k, foam, glint, sparkle; } WaterCell;
+
+static inline void water_cell(WaterCell *w, int nx, int line, int d) {
     int t = (int)(hd_time * 90);
-    /* Soft horizontal swells that wobble sideways as they roll: -127..127. */
-    int wobble = wave_lut[(nx * 3 + t / 3) & 255] / 6;
-    int wave = wave_lut[(line * 19 + wobble + t) & 255];
-    w->nx = nx; w->d = d; w->wave = wave;
-    /* Ripples: brightness rising and falling along the water. */
-    w->k = 256 + wave / 12;
-    /* Sparkles at points fixed in the world: plane coordinates from the scroll. */
+    /* World coordinates: the plane's, from its scroll, so nothing slides when the camera moves. */
     int plane = water_wx[(size_t)line * water_w + nx];
     int wx = nx - hd_frame.extra - hd_frame.hscroll[plane][line], wy = line + hd_frame.vscroll[plane][line];
-    /* Foam where the water meets the shore or a character: a white edge whose width laps
-     * in and out, at its own pace along the shore, with a little froth just past it. */
+    /* Soft horizontal swells that wobble sideways as they roll: -127..127. */
+    int wobble = wave_lut[(wx * 3 + t / 3) & 255] / 6;
+    int wave = wave_lut[(wy * 19 + wobble + t) & 255];
+    w->d = d; w->wave = wave;
+    /* Ripples: brightness rising and falling along the water. */
+    w->k = 256 + wave / 12;
+    /* Foam where the water meets the shore: a thin pale edge whose width laps in and out, at
+     * its own pace along the shore. */
     w->foam = 0;
     int edge = water_edge[(size_t)line * water_w + nx];
     if (edge < 8) {
         int lap = wave_lut[(t / 2 + wx * 3) & 255] + wave_lut[(t + wx * 9 + wy * 5) & 255] / 2;   /* -190..190 */
-        int width = 512 + lap * 2;                          /* foam width in 1/256 game pixels: 0.5-3.5 */
+        int width = 340 + lap;                              /* foam width in 1/256 game pixels: 0.6-2 */
         int dist = edge * 256 - 256;                        /* 0 right at the edge */
-        if (dist < width) {
-            int f = (width - dist) * 300 / (width + 160);    /* out of 256: up to about 80% at the edge */
-            f = f > 210 ? 210 : f;
-            uint32_t froth = hash32((uint32_t)(wx & 1023) * 2654435761u ^ (uint32_t)(wy & 1023) * 40503u ^ (uint32_t)(t / 12));
-            if (dist > width - 200 && (froth & 7)) f /= 3;   /* the outer rim breaks into froth */
-            w->foam = f;
-        }
+        if (dist >= 0 && dist < width) w->foam = (width - dist) * 96 / width;    /* out of 256: under 40% */
     }
     /* Glints that drift along the crests of the swells. */
     w->glint = 0;
@@ -746,14 +784,31 @@ static int compose_band(void *arg) {
                 out[x] = lo;
             }
         }
-        if (hd_water && water_map) {
-            const uint8_t *wm = water_map + (size_t)line * water_w;
-            WaterCell cell = { -1, 0, 0, 0, 0, 0, 0 };
-            for (int x = 0; x < hd_w; x++) {
-                int nx = x / scale;
-                if (nx < water_w && wm[nx] && !((rs[x] >> 16) & 0x0F)) {
-                    if (cell.nx != nx) water_cell(&cell, nx, line);
-                    out[x] = water_pixel(out[x], x, y, scale, sprites, &cell);
+        if (hd_water && water_map && water_spr) {
+            const uint8_t *above = water_spr + (size_t)line * water_w;
+            /* Where this picture's planes are in the newest frame, as they were drawn above. */
+            int dx[2] = { ox_a ? ox_a[line] : 0, ox_a ? ox_b[line] : 0 }, dy[2] = { ox_a ? oy_a[line] : 0, ox_a ? oy_b[line] : 0 };
+            int planes = dx[0] == dx[1] && dy[0] == dy[1] ? 1 : 2;
+            for (int p = 0; p < planes; p++) {
+                int py = y + dy[p];
+                if (py < 0 || py >= hd_h) continue;
+                int ny = py / scale;
+                const uint8_t *wm = water_map + (size_t)ny * water_w;
+                const int8_t *wp = water_wx + (size_t)ny * water_w;
+                /* A game pixel of the map at a time: most are land. */
+                for (int nx = 0; nx < water_w; nx++) {
+                    if (!wm[nx] || (planes == 2 && wp[nx] != p)) continue;
+                    int x0 = nx * scale - dx[p], x1 = x0 + scale;
+                    if (x0 < 0) x0 = 0;
+                    if (x1 > hd_w) x1 = hd_w;
+                    WaterCell cell = { -1, 0, 0, 0, 0, 0 };
+                    for (int x = x0; x < x1; x++) {
+                        if ((rs[x] >> 16) & 0x0F) continue;
+                        int d = wm[nx], up = above[x / scale];
+                        if (up < d) d = up < 1 ? 1 : up;     /* 0: part of a game pixel the sprite covers */
+                        if (cell.d != d) water_cell(&cell, nx, ny, d);
+                        out[x] = water_pixel(out[x], x, y, scale, sprites, &cell);
+                    }
                 }
             }
         }
@@ -1258,10 +1313,19 @@ const uint32_t *hd_post(const uint32_t *src, int w, int h, int pitch, const HdPo
 
 static int clamp_scale(int scale) { return scale < 1 ? 1 : scale > HD_MAX_SCALE ? HD_MAX_SCALE : scale; }
 
+float hd_cam_dx, hd_cam_dy;
+static float sprite_back;               /* how far before the newest tick the sprites were drawn, 0-1 */
+
+void hd_sprite_offset(int i, float *dx, float *dy) {
+    *dx = i >= 0 && i < 80 ? -move_x[i] * sprite_back : 0;
+    *dy = i >= 0 && i < 80 ? -move_y[i] * sprite_back : 0;
+}
+
 void hd_compose(int scale) {
     scale = clamp_scale(scale);
     if (!ensure(scale)) return;
     scale_planes(scale);
+    hd_cam_dx = hd_cam_dy = sprite_back = 0;
     compose_rows(scale, scaled[2], NULL, NULL, NULL, NULL);
 }
 
@@ -1355,6 +1419,11 @@ static void compose_between(int scale, float tp, float ts) {
             oy[p][line] = (int)lroundf(-back * dv * scale);
         }
     }
+    /* The middle line's plane A: a line or two of their own do not stand for the camera. */
+    int mid = hd_frame.h / 2;
+    hd_cam_dx = (float)ox[0][mid] / scale;
+    hd_cam_dy = (float)oy[0][mid] / scale;
+    sprite_back = hd_frame.sprite_mask ? 0 : 1 - ts;
     const uint32_t *layer = scaled[2];
     hd_ms[1] = hd_ms[2] = 0;
     if (!hd_frame.sprite_mask) {

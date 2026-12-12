@@ -65,7 +65,13 @@ holding a file it has just written (try again, or add an exception for the insta
 somewhere with a short path, double-click **Build Beyond Oasis.bat** and pick your ROM when
 asked. It downloads the same tools into a `toolchain` folder next to it (after asking),
 builds the game into `build/cmake/BeyondOasis.exe` and puts a **Beyond Oasis** shortcut on
-your desktop. To update, unzip the new release over the old folder and run it again.
+your desktop. After that, double-clicking the .bat just starts the game. To update, unzip
+the new release over the old folder and run it again: it rebuilds first. (`tools\builder.ps1
+-Rebuild` builds in any case.)
+
+**Game launchers** (Quiver, LaunchBox, Steam and so on): point them at `BeyondOasis.exe`, in
+the folder Setup installed to or in `build\cmake`, not at the .bat. Add `--no-launcher` to its
+arguments to go straight into the game.
 
 To build it fully by hand instead, see [Usage](#usage).
 
@@ -468,19 +474,24 @@ them (`runtime/src/fx.c`). The particles are drawn in bands of rows on all cores
 
 "Water" (`water`): water is found by colour at the game's resolution (the plane pixel on
 top clearly blue, in runs at least five pixels wide, so blue details on land are left
-out). Under no sprite, it rolls with soft horizontal swells, sparkles at points fixed in
-the world (from the plane's scroll), glints that drift along the crests of the swells, and
-foams where it meets the shore or anything standing in it: a white edge whose width laps in
-and out at its own pace along the shore, breaking into froth at its rim (the distance to
-the nearest edge comes from a chamfer distance pass over the water). It reflects the
-sprites above it: mirrored at the water's edge, or at a character's feet, rippling, fading
-with the distance and tinted by the water. It is drawn while the layers are put together;
-the opening beach is the test scene, and a 4x frame takes about the same time with it.
+out; the purple stone of the water dungeon's rooms is not water). Under no sprite, it
+rolls with soft horizontal swells, sparkles at points fixed in the world, has glints that
+drift along the crests of the swells, and foams lightly along the shore: a thin pale edge
+whose width laps in and out (the distance to the nearest shore comes from a chamfer
+distance pass over the water). Cracks, posts and characters in the water are no shore. It
+reflects the sprites above it: mirrored at the water's edge, or at a character's feet,
+rippling, fading with the distance and tinted by the water. All of it is fixed to the
+scenery, also in the pictures smooth motion draws between two ticks. It is drawn while the
+layers are put together.
 
-"Footsteps" (`footsteps`): while Ali walks (his sprites' box, from the renderer, moving in
-the world), every few frames the ground under his feet decides what he kicks up: water
-splashes (a widening ring and drops), grass gives bits of green that hop away, anything
-else a puff of dust in the ground's own colour.
+"Footsteps" (`footsteps`): while Ali walks, the ground around his feet (the point the game
+places him at) decides what he kicks up: water splashes (a widening ring and drops), grass
+gives bits of green that hop away, anything else puffs of dust behind him in the ground's
+own colour.
+
+Particles, damage numbers and health bars are placed by the camera of the picture on
+screen: the game's own is up to 8 pixels ahead of it while the view scrolls
+(`follow_camera` in `main.c`), and between ticks it glides (`hd_cam_dx`).
 
 These, and sharpening, run on the picture before it goes to the GPU (`hd_post`), so the
 display filters still apply on top. None of them change the game. The rows are split into
@@ -685,6 +696,8 @@ The game draws a 320-pixel screen; widescreen adds up to 80 pixels on each side
   widens them through runtime variables (`config/patches.json`).
 * **Camera limits.** The camera stops the extra width away from each map edge, so the
   wider view never shows past the map.
+* **The bars.** The health and spirit bars, which the game draws at the side of its 320
+  pixels, go to the edge of the wider picture (`hud_shift` in `vdp.c`).
 * **Other screens.** Logos, the title, menus and story scenes are made for 320 pixels and
   are pillarboxed in black. The extra width is shown while a map layer is loaded.
 
@@ -778,13 +791,15 @@ Ali ($FF1A72) and the spirit's slot ($FF1AA4). From that, whatever caused the hi
 
 * **Combat info** (EFFECTS): the damage rises from the enemy as a pixel-font number, gold
   for a one-hit kill; with health bars, a bar over the enemy shows what it has left (and a
-  pale part catching up) for a few seconds after each hit.
+  pale part catching up) for a few seconds after each hit. The bar hangs from the point the
+  game places the enemy at and glides with it between ticks, so its steps, swings and
+  blinking do not shake it.
 * **Rumble** (the launcher's GAME tab, the pause menu's MORE): a light buzz on a hit, harder on a kill and when Ali is hit, a soft
   one on a summon.
 * **Stats** (GAME): this session's play time and kills, and over all sessions the play
   time, enemies defeated, damage dealt and taken, biggest hit, hits taken and spirits
   called, kept in `stats.ini`. **Play timer** (MORE) shows the session's time in the
-  corner of the picture.
+  bottom right corner of the picture.
 
 The **Map** (GAME, `runtime/src/automap.c`) fills in as you explore: every few frames the
 scenery under the camera (the planes, without sprites or the HUD) is copied at a quarter

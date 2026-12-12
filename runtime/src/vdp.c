@@ -416,6 +416,18 @@ static inline uint32_t sprite_px(uint8_t v) {
     return layer_px((uint8_t)(v & 0x7F));
 }
 
+/* Widescreen: the health and spirit bars, which the game draws at the side of its 320-pixel
+ * screen (the left or the right, whichever Ali is not on), go to the same side of the wider
+ * picture. They are sprites of no object, in front of everything, with the tiles from $780. */
+static int hud_shift(int entry, uint16_t attr, int x, int extra) {
+    uint32_t obj;
+    uint16_t kind;
+    if (!extra || vdp_opts.mask_sides || !(attr & 0x8000) || (attr & 0x7FF) < 0x780) return 0;
+    if (x >= 48 && x < 272) return 0;
+    if (motion_entry_owner(entry, &obj, &kind)) return 0;
+    return x < 48 ? -extra : extra;
+}
+
 static void draw_sprites(uint8_t *out, int w, int extra, int line) {
     bool h40 = vdp_screen_width() == 320;
     uint32_t sat = (vdp.reg[5] & (h40 ? 0x7E : 0x7F)) << 9;
@@ -439,6 +451,8 @@ static void draw_sprites(uint8_t *out, int w, int extra, int line) {
             /* A sprite at X=0 hides every lower-priority sprite on this line. */
             if (x == -128 && any_nonzero_x) { if (vdp_opts.hd_capture) hd_frame.sprite_mask = true; break; }
             if (x != -128) any_nonzero_x = true;
+            int hud = hud_shift(link_now, attr, x, extra);
+            x += hud;
             int row = line - y;
             int sy = row;
             if (attr & 0x1000) sy = vcells * 8 - 1 - sy;
@@ -451,6 +465,7 @@ static void draw_sprites(uint8_t *out, int w, int extra, int line) {
                      * same on every line), not the line where the sprite first shows. */
                     cap->rank = n;
                     hd_frame.sprite_count++;
+                    cap->hud_dx = hud;
                     cap->x = x; cap->y = y; cap->w = hcells * 8; cap->h = vcells * 8; cap->attr = attr;
                     cap->player = player_entry[link_now];
                     cap->item = false;

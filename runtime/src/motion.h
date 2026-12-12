@@ -29,4 +29,8 @@ void motion_player_entries(const uint8_t *sat, int count, bool out[80]);
  * its first word (the object's type); false for entries without an object (the HUD). */
 bool motion_entry_owner(int i, uint32_t *object, uint16_t *kind);
 
+/* Where the game placed that object on screen: a point that stays put on the object while
+ * its sprites change with its animation. False as above. */
+bool motion_entry_anchor(int i, int *x, int *y);
+
 #endif
