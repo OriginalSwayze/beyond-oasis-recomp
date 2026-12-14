@@ -1,6 +1,7 @@
 /* 68000 memory map: cartridge ROM/SRAM, work RAM, Z80 area, I/O and VDP. */
 #include "genesis.h"
 #include "game.h"
+#include "romfile.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -13,41 +14,6 @@ const GameVersion *game_version_by_id(const char *id) {
     return NULL;
 }
 
-/* ---- SHA-1, only used to verify the user's ROM ---------------------------- */
-static uint32_t rol32(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
-
-static void sha1_hex(const uint8_t *data, size_t len, char out[41]) {
-    uint32_t h[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
-    uint64_t bits = (uint64_t)len * 8;
-    size_t total = ((len + 9 + 63) / 64) * 64;
-    for (size_t off = 0; off < total; off += 64) {
-        uint8_t blk[64];
-        for (int i = 0; i < 64; i++) {
-            size_t p = off + i;
-            if (p < len) blk[i] = data[p];
-            else if (p == len) blk[i] = 0x80;
-            else if (p >= total - 8) blk[i] = (uint8_t)(bits >> (8 * (total - 1 - p)));
-            else blk[i] = 0;
-        }
-        uint32_t w[80];
-        for (int i = 0; i < 16; i++)
-            w[i] = (uint32_t)blk[i * 4] << 24 | blk[i * 4 + 1] << 16 | blk[i * 4 + 2] << 8 | blk[i * 4 + 3];
-        for (int i = 16; i < 80; i++) w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
-        for (int i = 0; i < 80; i++) {
-            uint32_t f, k;
-            if (i < 20)      { f = (b & c) | (~b & d);           k = 0x5A827999; }
-            else if (i < 40) { f = b ^ c ^ d;                    k = 0x6ED9EBA1; }
-            else if (i < 60) { f = (b & c) | (b & d) | (c & d);  k = 0x8F1BBCDC; }
-            else             { f = b ^ c ^ d;                    k = 0xCA62C1D6; }
-            uint32_t t = rol32(a, 5) + f + e + k + w[i];
-            e = d; d = c; c = rol32(b, 30); b = a; a = t;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
-    }
-    for (int i = 0; i < 5; i++) sprintf(out + i * 8, "%08x", h[i]);
-}
-
 void game_file_name(char *out, size_t n, const char *name) {
     if (!game || !strcmp(game->id, "us")) { snprintf(out, n, "%s", name); return; }
     const char *dot = strrchr(name, '.');
@@ -58,22 +24,12 @@ void game_file_name(char *out, size_t n, const char *name) {
 /* Reads a ROM file into buf and finds which of this build's versions it is; NULL with
  * *why set if it is none of them. */
 static const GameVersion *read_rom(const char *path, uint8_t *buf, const char **why) {
-    static char msg[256];
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        snprintf(msg, sizeof msg, "cannot open %s", path);
-        *why = msg;
-        return NULL;
-    }
-    size_t n = fread(buf, 1, ROM_SIZE, f);
-    int extra = fgetc(f);
-    fclose(f);
-    if (n != ROM_SIZE || extra != EOF) { *why = "wrong file size: this is not Beyond Oasis or The Story of Thor"; return NULL; }
     char hex[41];
-    sha1_hex(buf, ROM_SIZE, hex);
+    if (!rom_file_read(path, buf, hex, why)) return NULL;
     for (int i = 0; i < GAME_VERSION_COUNT; i++)
         if (game_versions[i] && !strcmp(hex, game_versions[i]->sha1)) return game_versions[i];
-    snprintf(msg, sizeof msg, "SHA-1 %s is not a version of the game this build has", hex);
+    static char msg[256];
+    snprintf(msg, sizeof msg, "SHA-1 %s is not a version of the game", hex);
     *why = msg;
     return NULL;
 }

@@ -41,22 +41,31 @@ target_include_directories(ymfm PUBLIC third_party/ymfm/src)
 target_compile_options(ymfm PRIVATE -w)
 
 # ---- Recompiled game code (generated from the user's ROMs) ------------------------
+# With -DFROM_ROM=ON no ROM is needed and no game code is built in: every version runs from
+# the player's own ROM, through the interpreter (the ready-to-play release).
+option(FROM_ROM "Build without game code: the game runs from the player's ROM" OFF)
+if(FROM_ROM)
+  set(GENERATED ${CMAKE_BINARY_DIR}/generated)
+  set(RECOMP_ARGS --from-rom ${GENERATED})
+else()
+  set(GENERATED ${CMAKE_SOURCE_DIR}/generated)
+endif()
 # One folder per version in config/versions.json; a version not set up in local.json gets
-# empty files, so the list of sources is always the same.
-set(RECOMP_SOURCES ${CMAKE_SOURCE_DIR}/generated/versions.c)
+# files without code, so the list of sources is always the same.
+set(RECOMP_SOURCES ${GENERATED}/versions.c)
 file(READ ${CMAKE_SOURCE_DIR}/config/versions.json VERSIONS_JSON)
 string(JSON VERSION_COUNT LENGTH "${VERSIONS_JSON}" versions)
 math(EXPR VERSION_LAST "${VERSION_COUNT} - 1")
 foreach(v RANGE 0 ${VERSION_LAST})
   string(JSON vid GET "${VERSIONS_JSON}" versions ${v} id)
-  list(APPEND RECOMP_SOURCES ${CMAKE_SOURCE_DIR}/generated/${vid}/version.c)
+  list(APPEND RECOMP_SOURCES ${GENERATED}/${vid}/version.c)
   foreach(i RANGE 0 15)
     if(i LESS 10)
       set(id "0${i}")
     else()
       set(id "${i}")
     endif()
-    list(APPEND RECOMP_SOURCES ${CMAKE_SOURCE_DIR}/generated/${vid}/recomp_${id}.c)
+    list(APPEND RECOMP_SOURCES ${GENERATED}/${vid}/recomp_${id}.c)
   endforeach()
 endforeach()
 file(GLOB RECOMP_TOOLS ${CMAKE_SOURCE_DIR}/tools/*.mjs ${CMAKE_SOURCE_DIR}/tools/lib/*.mjs)
@@ -67,7 +76,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/local.json)
 endif()
 add_custom_command(
   OUTPUT ${RECOMP_SOURCES}
-  COMMAND node ${CMAKE_SOURCE_DIR}/tools/recomp.mjs
+  COMMAND node ${CMAKE_SOURCE_DIR}/tools/recomp.mjs ${RECOMP_ARGS}
   DEPENDS ${RECOMP_DEPENDS}
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   COMMENT "Recompiling the ROMs to C")
@@ -83,6 +92,7 @@ add_executable(BeyondOasis WIN32
   runtime/src/main.c
   runtime/src/console.c
   runtime/src/machine.c
+  runtime/src/patched.c
   runtime/src/widescreen.c
   runtime/src/state.c
   runtime/src/rewind.c
@@ -112,6 +122,8 @@ add_executable(BeyondOasis WIN32
   runtime/src/gpu_d3d11.c
   runtime/src/texpack.c
   runtime/src/bus.c
+  runtime/src/romfile.c
+  runtime/src/folders.c
   runtime/src/vdp.c
   runtime/src/io.c
   runtime/src/settings.c
@@ -121,17 +133,21 @@ target_link_libraries(BeyondOasis PRIVATE recomp musashi z80core ymfm SDL2::SDL2
 target_compile_options(BeyondOasis PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(WIN32)
   target_link_options(BeyondOasis PRIVATE -static)
-  target_link_libraries(BeyondOasis PRIVATE gdi32 comdlg32)
+  target_link_libraries(BeyondOasis PRIVATE gdi32 comdlg32 ole32 shell32 uuid)
+  target_sources(BeyondOasis PRIVATE setup/app.rc)
 
   # The installer (setup/setup.c); the release appends the source to it.
   add_executable(Setup WIN32
     setup/setup.c
     runtime/src/ui.c
     runtime/src/text.c
-    runtime/src/png.c)
+    runtime/src/png.c
+    runtime/src/romfile.c
+    runtime/src/folders.c
+    setup/app.rc)
   target_include_directories(Setup PRIVATE runtime/src)
   target_link_libraries(Setup PRIVATE SDL2::SDL2main SDL2::SDL2-static)
   target_compile_options(Setup PRIVATE -Wall -Wextra -Wno-unused-parameter)
   target_link_options(Setup PRIVATE -static)
-  target_link_libraries(Setup PRIVATE gdi32 comdlg32 bcrypt ole32 shell32 uuid)
+  target_link_libraries(Setup PRIVATE gdi32 comdlg32 ole32 shell32 uuid)
 endif()

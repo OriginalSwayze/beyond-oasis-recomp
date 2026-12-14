@@ -169,6 +169,7 @@ extern uint32_t verify_checked, verify_failed;
  * time to spare. When it reaches 0 the game slows down. */
 extern uint64_t stat_wait_cycles, stat_total_cycles;
 extern uint32_t stat_ticks, stat_late_ticks;    /* game ticks, and ticks that ran late (slowdown) */
+int machine_patch_check(void);          /* --patch-check */
 extern uint64_t stat_native_cycles, stat_interp_cycles;
 
 void machine_reset(void);

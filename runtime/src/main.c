@@ -24,6 +24,7 @@
 #include "automap.h"
 #include "texpack.h"
 #include "menu.h"
+#include "romfile.h"
 #include "savestate.h"
 #include "ui.h"
 #include "text.h"
@@ -90,6 +91,16 @@ static uint16_t scripted_pad(int frame) {
 static char base_dir[1024];
 
 static void path_in_base(char *out, size_t n, const char *name) { snprintf(out, n, "%s%s", base_dir, name); }
+/* The player's ROMs: the ones in the rom folder next to the game or beside the game itself are
+ * found by themselves; with none yet, the Downloads folder is looked through too. */
+static void find_roms(void) {
+    char dir[1100];
+    path_in_base(dir, sizeof dir, "rom");
+    settings_find_roms(dir);
+    settings_find_roms(base_dir);
+    if (!settings_have_rom() && downloads_folder(dir, sizeof dir)) settings_find_roms(dir);
+}
+
 /* A file of the version loaded (game_file_name), next to the executable. */
 static void game_path_in_base(char *out, size_t n, const char *name) {
     char own[128];
@@ -192,7 +203,7 @@ static uint32_t driver_cmd_hook(uint32_t pc) {
 }
 
 static void apply_settings(void) {
-    machine_override(game->driver_cmd, driver_cmd_hook);
+    if (game) machine_override(game->driver_cmd, driver_cmd_hook);      /* no ROM yet: when one has loaded */
     vdp_opts.extra_width = settings_extra_width();
     widescreen_patches(vdp_opts.extra_width);
     vdp_opts.no_sprite_limit = settings.no_sprite_limit;
@@ -486,6 +497,7 @@ int main(int argc, char **argv) {
     char ini[1100];
     path_in_base(ini, sizeof ini, "settings.ini");
     savestate_init(base_dir);
+    bring_over_old_build(base_dir);
     settings_load(ini);
 
     int headless_frames = 0;
@@ -513,6 +525,7 @@ int main(int argc, char **argv) {
     int load_from = 0;
     int switch_at = -1;
     const char *switch_to = NULL;
+    bool patch_check = false;
     bool rom_from_args = false;         /* a ROM path was given on the command line */
     bool test_overrides = false;        /* settings overridden on the command line: don't save them */
     const char *hd_shot = NULL;
@@ -536,6 +549,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "--interpret")) machine_opts.recomp = false;
         else if (!strcmp(argv[i], "--hash-log") && i + 1 < argc) hash_log = argv[++i];
+        else if (!strcmp(argv[i], "--patch-check")) patch_check = true;
         else if (!strcmp(argv[i], "--verify")) machine_opts.verify = true;
         else if (!strcmp(argv[i], "--hide-layers") && i + 1 < argc) vdp_opts.hide_layers = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace-vram") && i + 2 < argc) {
@@ -734,7 +748,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (!headless_frames) pads_init();
-    if (!headless_frames && settings.show_launcher && !no_launcher) {
+    if (!headless_frames && !rom_from_args) find_roms();
+    /* With no ROM yet, the launcher opens in any case: it is where one is picked. */
+    if (!headless_frames && ((settings.show_launcher && !no_launcher) || !settings_have_rom())) {
         apply_settings();
         if (!launcher_run(ini)) { SDL_Quit(); return 0; }
     }
@@ -765,6 +781,7 @@ int main(int argc, char **argv) {
     else load_sram();
     apply_settings();
     machine_reset();
+    if (patch_check) return machine_patch_check();
     rewind_reset(settings.rewind ? (size_t)settings.rewind_mb << 20 : 0);
 
     if (headless_frames) {

@@ -99,6 +99,10 @@ int  settings_cycle(int v, int count, int dir);     /* (v + dir) wrapped into 0.
 /* Makes the ROM at path the one played, if it is a version this build has: remembers it as
  * that version's ROM and switches the language to it. False if it is none of them. */
 bool settings_use_rom(const char *path);
+/* Adds the ROMs in a folder for versions that have none (a version whose ROM is gone counts as
+ * one that has none), and plays one of them if there was nothing to play. */
+void settings_find_roms(const char *dir);
+bool settings_have_rom(void);           /* the ROM to play is there */
 /* How many languages there are to choose from: versions this build has, with a ROM. */
 int  settings_language_count(void);
 

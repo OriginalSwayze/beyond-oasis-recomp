@@ -1,22 +1,24 @@
 /* Beyond Oasis Recomp Setup: the installer.
  *
- * A wizard in the launcher's look: welcome, the install folder, the player's own ROM
- * (checked by its SHA-1 as it is picked), the install, done. The source travels inside
- * Setup.exe, a zip appended to the program with an 8-byte length and the tag BOAPAYLD after
- * it (the release workflow appends it); the install unpacks it into <folder>\source and runs
- * tools\install.ps1 there, hidden, showing its progress lines ("@@ <percent> <what>",
- * "@@error <why>"). The ROM is copied into <folder>\rom, so the game keeps working if the
- * original moves.
+ * One page in the launcher's look: the player's own ROM (looked for next to Setup and in
+ * Downloads, checked by its SHA-1), how to play, and the folder. Then the install, and done.
+ *   Play from the ROM: the ready-made BeyondOasis.exe, which has no game code in it, is copied
+ *     into <folder>; nothing is downloaded.
+ *   Build the game first: the source is unpacked into <folder>\source and tools\install.ps1
+ *     runs there, hidden, showing its progress lines ("@@ <percent> <what>", "@@error <why>").
+ * Both travel inside Setup.exe, a zip appended to the program with an 8-byte length and the tag
+ * BOAPAYLD after it (the release workflow appends it): the source, with the ready-made game in
+ * its play folder. The ROMs are copied into <folder>\rom, where the game finds them, so it
+ * keeps working if the originals move.
  *
  * Setup.exe copies itself into the folder and registers the game under HKCU\...\Uninstall:
  * Modify runs it again (to rebuild, e.g. after an update), Uninstall runs it with
- * --uninstall. Run from a source folder without a payload, --source DIR uses that folder in
- * place (for testing). --shot PAGE F.png renders a page to a PNG; --install-test unpacks and
- * builds into --folder without a window, shortcuts or registry entry, printing the progress. */
+ * --uninstall. Run without a payload, --source DIR uses that folder in place (for testing). --shot PAGE F.png renders a page to a PNG; --install-test installs
+ * into --folder (with --build, builds first) without a window, shortcuts or registry entry,
+ * printing the progress. */
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
-#include <bcrypt.h>
 #include <commdlg.h>
 #include <objbase.h>
 #include <shellapi.h>
@@ -29,12 +31,13 @@
 #include <string.h>
 
 #include "png.h"
+#include "romfile.h"
 #include "ui.h"
 
 #define APP_NAME   "Beyond Oasis"
 #define GAME_EXE   "BeyondOasis.exe"
 #define UNINST_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BeyondOasisRecomp"
-#define VERSION    "1.8"
+#define VERSION    "1.9"
 #define ROM_NAME   "Beyond Oasis (USA)"
 
 /* ---- The ROMs --------------------------------------------------------------------------- *
@@ -48,8 +51,8 @@ static const struct { const char *name, *language, *sha1; } versions[VERSIONS] =
     { "Story of Thor, The (Spain)", "Espa\xC3\xB1" "ol", "0fcc02355176e1c96043f4d827a3ff88d2d272df" },
     { "Story of Thor, The - Hikari o Tsugumono (Japan)", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E", "54296f5cf1917c568bb29b0086641c282b8884bd" },
 };
-static char picked[VERSIONS][MAX_PATH]; /* each version's ROM file to install (a zip's ROM is unpacked first) */
-static char shown[VERSIONS][MAX_PATH];  /* what the player picked */
+static char picked[VERSIONS][MAX_PATH]; /* each version's ROM file to install (or a .zip with it) */
+static const char *found_in;            /* where the ROM was found by itself, or NULL */
 static char problem[200];               /* why the last pick was not taken */
 
 static int picked_count(void) {
@@ -58,25 +61,6 @@ static int picked_count(void) {
     return n;
 }
 static bool installed;                  /* the game is already in the folder */
-
-static bool sha1_file(const char *path, char out[41]) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    BCRYPT_ALG_HANDLE alg = NULL;
-    BCRYPT_HASH_HANDLE h = NULL;
-    bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA1_ALGORITHM, NULL, 0) == 0 &&
-              BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) == 0;
-    static unsigned char buf[1 << 16];
-    size_t n;
-    while (ok && (n = fread(buf, 1, sizeof buf, f)) > 0) ok = BCryptHashData(h, buf, (ULONG)n, 0) == 0;
-    unsigned char d[20];
-    ok = ok && BCryptFinishHash(h, d, 20, 0) == 0;
-    if (h) BCryptDestroyHash(h);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    fclose(f);
-    if (ok) for (int k = 0; k < 20; k++) sprintf(out + k * 2, "%02x", d[k]);
-    return ok;
-}
 
 /* Runs a command line hidden and waits; its exit code, or -1. */
 static int run_hidden(const char *cmd, const char *dir) {
@@ -99,54 +83,37 @@ static const char *tar_exe(void) {
     return p;
 }
 
-/* A ROM picked: unpacked from a zip if need be, then checked. */
-static void take_rom(const char *path) {
-    char file[MAX_PATH], sum[41] = "";
-    snprintf(file, sizeof file, "%s", path);
-    const char *dot = strrchr(path, '.');
-    if (dot && !_stricmp(dot, ".zip")) {
-        char tmp[MAX_PATH], cmd[2 * MAX_PATH + 64];
-        GetTempPathA(MAX_PATH, tmp);
-        snprintf(tmp + strlen(tmp), MAX_PATH - strlen(tmp), "beyond_oasis_setup");
-        CreateDirectoryA(tmp, NULL);
-        snprintf(cmd, sizeof cmd, "\"%s\" -xf \"%s\" -C \"%s\"", tar_exe(), path, tmp);
-        file[0] = 0;
-        if (run_hidden(cmd, NULL) == 0) {
-            const char *exts[3] = { "*.md", "*.bin", "*.gen" };
-            for (int e = 0; e < 3 && !file[0]; e++) {
-                char pat[MAX_PATH];
-                WIN32_FIND_DATAA fd;
-                snprintf(pat, sizeof pat, "%s\\%s", tmp, exts[e]);
-                HANDLE fh = FindFirstFileA(pat, &fd);
-                if (fh != INVALID_HANDLE_VALUE) { snprintf(file, sizeof file, "%s\\%s", tmp, fd.cFileName); FindClose(fh); }
-            }
-        }
-        if (!file[0]) { snprintf(problem, sizeof problem, "No ROM (.md, .bin or .gen) in that zip."); return; }
-    }
-    if (!sha1_file(file, sum)) { snprintf(problem, sizeof problem, "Could not read that file."); return; }
+/* A ROM picked, dropped or found: checked, and kept if it is a version of the game. */
+static bool take_rom(const char *path) {
+    static uint8_t rom[ROM_FILE_SIZE];
+    char sum[41];
+    const char *why;
     int v = 0;
+    if (!rom_file_read(path, rom, sum, &why)) v = VERSIONS;
     while (v < VERSIONS && strcmp(sum, versions[v].sha1)) v++;
     if (v == VERSIONS) {
-        snprintf(problem, sizeof problem, "Not a ROM this takes: Beyond Oasis or The Story of Thor (USA, Europe, France, Germany, Spain or Japan), unchanged (no hacks or headers).");
-        return;
+        snprintf(problem, sizeof problem, "That file is not Beyond Oasis or The Story of Thor. It must be an unchanged copy of the cartridge.");
+        return false;
     }
-    /* A zip's ROM is unpacked to the same place each time: keep each version's apart. */
-    if (strcmp(file, path)) {
-        char own[MAX_PATH];
-        snprintf(own, sizeof own, "%s.%d", file, v);
-        MoveFileExA(file, own, MOVEFILE_REPLACE_EXISTING);
-        snprintf(file, sizeof file, "%s", own);
-    }
-    snprintf(picked[v], MAX_PATH, "%s", file);
-    snprintf(shown[v], MAX_PATH, "%s", path);
+    snprintf(picked[v], MAX_PATH, "%s", path);
+    problem[0] = 0;
+    return true;
+}
+
+/* Looks for ROMs in a folder, without a word about files that are something else. */
+static void look_in(const char *dir, const char *name) {
+    static char files[32][ROM_PATH_MAX];
+    int n = rom_files_in(dir, files, 32);
+    for (int k = 0; k < n; k++) if (take_rom(files[k]) && !found_in) found_in = name;
     problem[0] = 0;
 }
 
 /* ---- Pages ---------------------------------------------------------------------------- */
-enum { PAGE_WELCOME, PAGE_FOLDER, PAGE_ROM, PAGE_INSTALL, PAGE_DONE, PAGE_FAILED, PAGE_UNINSTALL, PAGE_REMOVED };
+enum { PAGE_START, PAGE_INSTALL, PAGE_DONE, PAGE_FAILED, PAGE_UNINSTALL, PAGE_REMOVED };
 static int page;
 static char folder[MAX_PATH], source_dir[MAX_PATH];
-static bool desktop_icon = true, launch_after = true, keep_saves = true, reinstall;
+static bool desktop_icon = true, keep_saves = true, reinstall;
+static bool build_first;                /* how to play: build the game first, or from the ROM */
 static int focus;                       /* the focused control on the page */
 static char exe_path[MAX_PATH];
 
@@ -221,9 +188,21 @@ static void checkbox(float x, float y, const char *label, bool on, int id) {
     ui_draw_text(label, BODY, 17, 400, 0, x + 32, y + 2, C_TEXT, C_TEXT, 1);
 }
 
-enum { B_NEXT = 1, B_BACK, B_CANCEL, B_BROWSE_DIR, B_ROM, B_DESKTOP, B_LAUNCH, B_KEEP, B_FINISH, B_REMOVE };
+enum { B_NEXT = 1, B_BACK, B_CANCEL, B_BROWSE_DIR, B_ROM, B_DESKTOP, B_LAUNCH, B_KEEP, B_FINISH, B_REMOVE, B_PLAY, B_BUILD, B_OPEN };
 
-static const char *steps[4] = { "WELCOME", "FOLDER", "ROM", "INSTALL" };
+/* One of the two ways to play: a card to click, gold when chosen. */
+static void choice(float x, float y, float w, float h, const char *title, const char *text, const char *note, bool on, int id) {
+    Button *b = &buttons[nbuttons < 16 ? nbuttons++ : 15];
+    *b = (Button){ x, y, w, h, id };
+    bool hot = hovering(b) || focus == id;
+    ui_panel(x, y, w, h, 14, rgb_hex(on ? 0x2A2A2C : 0x1C2130), rgb_hex(0x12151D), 1, hot ? C_GOLD_HI : on ? C_GOLD : rgb_hex(0x3A4252), 1);
+    if (on) ui_panel(x + 2, y + 2, w - 4, h - 4, 12, rgb_hex(0x2A2A2C), rgb_hex(0x12151D), 1, C_GOLD, 1);
+    ui_panel(x + 22, y + 22, 22, 22, 11, rgb_hex(0x0B0D12), rgb_hex(0x0B0D12), 1, on ? C_GOLD_HI : rgb_hex(0x6D7585), 1);
+    if (on) ui_panel(x + 28, y + 28, 10, 10, 5, C_GOLD_HI, C_GOLD, 1, C_GOLD, 1);
+    title_text(title, 22, 2, x + 58, y + 17);
+    float ty = wrap(text, x + 58, y + 56, w - 80, 17, C_TEXT, 1);
+    ui_draw_text(note, BODY, 16, on ? 700 : 400, 0, x + 58, ty + 6, on ? C_GOLD_HI : C_DIM, on ? C_GOLD_HI : C_DIM, 1);
+}
 
 static void draw_frame(float t) {
     for (int y = 0; y < ui_h; y++) {
@@ -240,14 +219,6 @@ static void draw_frame(float t) {
     float tw = ui_text_width("BEYOND OASIS", HEAD, 44, 700, 8);
     ui_draw_text("SETUP", HEAD, 18, 700, 6, 122 + tw, 86, C_TEXT, C_DIM, 1);
     ui_fill_rect(102, 124, 160, 2, C_GOLD, .9f);
-    if (page <= PAGE_INSTALL) {         /* the steps, along the top right */
-        for (int k = 0; k < 4; k++) {
-            float x = 812 + k * 94;
-            bool on = k == page, past = k < page;
-            ui_fill_rect(x, 80, 86, 3, on ? C_GOLD_HI : past ? rgb_hex(0x8A7444) : rgb_hex(0x2E3442), 1);
-            ui_draw_text(steps[k], HEAD, 12, 700, 2, x, 90, on ? C_GOLD_HI : C_DIM, on ? C_GOLD : C_DIM, 1);
-        }
-    }
 }
 
 static void draw_page(float t) {
@@ -255,57 +226,41 @@ static void draw_page(float t) {
     draw_frame(t);
     float x = 102, y = 160, w = 1076;
     switch (page) {
-    case PAGE_WELCOME:
-        title_text(reinstall ? "WELCOME BACK" : "WELCOME", 32, 5, x, y);
-        y = wrap(reinstall
-                 ? "Beyond Oasis is installed. Setup can build it again from your ROM, for example after downloading a newer Setup. Your settings, saves and save states stay as they are."
-                 : "This installs Beyond Oasis as a native Windows program, with widescreen, higher resolutions and a high frame rate, lighting, water and spirit effects, cheats, save states, rewind and more.",
-                 x, y + 62, w, 19, C_TEXT, 1);
-        y = wrap("No part of the game comes with it. You pick your own ROM of the cartridge, " ROM_NAME " or another country's version (The Story of Thor), and it is translated into a PC program on this computer.",
-                 x, y + 14, w, 19, C_TEXT, 1);
-        wrap("Setup downloads the build tools it needs from their publishers (Node.js, CMake, Ninja and LLVM-MinGW, about 260 MB, checked against pinned SHA-256s) into the install folder, unless they are already on this PC. Nothing is installed into Windows itself, and no administrator rights are needed.",
-             x, y + 14, w, 17, C_DIM, 1);
-        button(1010, 596, 170, 52, "NEXT", 1, B_NEXT);
-        button(820, 596, 170, 52, "CANCEL", 0, B_CANCEL);
-        break;
-    case PAGE_FOLDER:
-        title_text("INSTALL FOLDER", 32, 5, x, y);
-        y = wrap("The game, its build tools and its settings, saves and save states go here. Around 700 MB.", x, y + 62, w, 19, C_TEXT, 1);
-        ui_panel(x, y + 20, 860, 52, 10, rgb_hex(0x0B0D12), rgb_hex(0x0B0D12), 1, rgb_hex(0x3A4252), 1);
-        ui_draw_text(folder, BODY, 18, 400, 0, x + 16, y + 34, C_TEXT, C_TEXT, 1);
-        button(x + 880, y + 20, 196, 52, "BROWSE", 0, B_BROWSE_DIR);
-        button(1010, 596, 170, 52, "NEXT", 1, B_NEXT);
-        button(820, 596, 170, 52, "BACK", 0, B_BACK);
-        break;
-    case PAGE_ROM: {
-        title_text("YOUR ROMS", 32, 5, x, y);
-        wrap("Pick your " ROM_NAME " ROM, or The Story of Thor from Europe, France, Germany, Spain or Japan: each version is a language you can switch between in the game. A .md, .bin or .gen file, or a .zip with one inside; pick several at once or drop them on this window. Each is checked as you pick it.",
-             x, y + 58, w, 18, C_TEXT, 1);
-        float cy = 300;
-        bool ok = picked_count() > 0;
-        ui_panel(x, cy, w, 214, 14, rgb_hex(0x1C2130), rgb_hex(0x12151D), 1, ok ? C_GOLD : rgb_hex(0x2E3442), ok ? .9f : 1);
-        ui_fill_rect(x, cy + 14, 4, 186, ok ? C_GOLD : C_EMBER, 1);
-        title_text("Your cartridges", 24, 2, x + 26, cy + 16);
-        /* One line per version picked: its language and file. */
-        float ly = cy + 62;
-        for (int v = 0; v < VERSIONS; v++) {
-            if (!picked[v][0]) continue;
-            const char *base = strrchr(shown[v], '\\');
-            if (!base) base = strrchr(shown[v], '/');
-            char buf[MAX_PATH + 80];
-            snprintf(buf, sizeof buf, "\xE2\x9C\x93  %s  \xE2\x80\x94  %s", versions[v].language, base ? base + 1 : shown[v]);
-            ui_draw_text(buf, BODY, 16, 400, 0, x + 26, ly, rgb_hex(0x9FDCA6), rgb_hex(0x9FDCA6), 1);
-            ly += 22;
+    case PAGE_START: {
+        int n = picked_count();
+        y = 152;
+        ui_panel(x, y, w, 116, 14, rgb_hex(0x1C2130), rgb_hex(0x12151D), 1, n ? C_GOLD : rgb_hex(0x3A4252), n ? .9f : 1);
+        title_text("Your game", 22, 2, x + 24, y + 12);
+        char line[400] = "", under[400];
+        for (int v = 0; v < VERSIONS; v++)
+            if (picked[v][0]) snprintf(line + strlen(line), sizeof line - strlen(line), "%s%s", line[0] ? ", " : "\xE2\x9C\x93  ", n == 1 ? versions[v].name : versions[v].language);
+        if (!n) snprintf(line, sizeof line, "Choose your Beyond Oasis or Story of Thor ROM");
+        if (n && found_in) snprintf(under, sizeof under, "Found %s. You can add other languages, or drop files on this window.", found_in);
+        else if (n) snprintf(under, sizeof under, "You can add other countries' versions to play in their language.");
+        else snprintf(under, sizeof under, "A .md, .bin, .gen or .zip file, from any country. You can also drop it on this window.");
+        ui_draw_text(line, BODY, 18, 400, 0, x + 24, y + 48, n ? rgb_hex(0x9FDCA6) : C_TEXT, n ? rgb_hex(0x9FDCA6) : C_TEXT, 1);
+        ui_draw_text(problem[0] ? problem : under, BODY, 16, 400, 0, x + 24, y + 78, problem[0] ? rgb_hex(0xF09A86) : C_DIM, problem[0] ? rgb_hex(0xF09A86) : C_DIM, 1);
+        button(x + w - 184, y + 14, 160, 44, n ? "ADD" : "CHOOSE", n ? 0 : 1, B_ROM);
+
+        ui_draw_text("How do you want to play?", BODY, 18, 400, 0, x, y + 136, C_TEXT, C_TEXT, 1);
+        choice(x, y + 168, 530, 150, "Play from the ROM", "Ready in seconds. Nothing to download.", "Recommended", !build_first, B_PLAY);
+        choice(x + 546, y + 168, 530, 150, "Build the game first", "Turns your ROM into a PC program. It plays the same.",
+               "A few minutes, 260 MB to download, 700 MB on disk", build_first, B_BUILD);
+
+        ui_draw_text(reinstall ? "Updates" : "Installs to", BODY, 16, 400, 0, x, y + 345, C_DIM, C_DIM, 1);
+        float fx = x + ui_text_width(reinstall ? "Updates" : "Installs to", BODY, 16, 400, 0) + 10;
+        char dir[MAX_PATH + 8];
+        snprintf(dir, sizeof dir, "%s", folder);
+        while (strlen(dir) > 8 && ui_text_width(dir, BODY, 16, 400, 0) > 640) {     /* a long one: its end matters most */
+            size_t len = strlen(dir);
+            memmove(dir + 3, dir + 4 + (dir[0] == '.' ? 0 : 3), len - 3 - (dir[0] == '.' ? 0 : 3));
+            memcpy(dir, "...", 3);
         }
-        const char *state = NULL;
-        Rgb sc = C_DIM;
-        if (problem[0]) { state = problem; sc = rgb_hex(0xF09A86); }
-        else if (!ok && installed) state = "Installed. Pick the ROM again to build the game again.";
-        else if (!ok) state = "No ROM picked yet.";
-        if (state) ui_draw_text(state, BODY, 16, 400, 0, x + 26, ok ? ly + 6 : ly, sc, sc, 1);
-        button(x + w - 200, cy + 16, 176, 52, ok ? "ADD" : "BROWSE", 0, B_ROM);
-        button(1010, 596, 170, 52, "INSTALL", ok ? 1 : 2, B_NEXT);
-        button(820, 596, 170, 52, "BACK", 0, B_BACK);
+        ui_draw_text(dir, BODY, 16, 400, 0, fx, y + 345, C_TEXT, C_TEXT, 1);
+        button(x + w - 160, y + 334, 160, 40, "CHANGE", 0, B_BROWSE_DIR);
+        if (reinstall) ui_draw_text("Your settings, saves and save states are kept.", BODY, 16, 400, 0, x, 614, C_DIM, C_DIM, 1);
+        else ui_draw_text("No administrator rights needed.", BODY, 16, 400, 0, x, 614, C_DIM, C_DIM, 1);
+        button(960, 596, 218, 56, reinstall ? "UPDATE" : "INSTALL", n ? 1 : 2, B_NEXT);
         break;
     }
     case PAGE_INSTALL: case PAGE_DONE: case PAGE_FAILED: {
@@ -333,18 +288,19 @@ static void draw_page(float t) {
                 button(820, 596, 170, 52, "BACK", 0, B_BACK);
             } else button(1010, 596, 170, 52, "CANCEL", 0, B_CANCEL);
         } else {
-            y = wrap("Beyond Oasis is installed. Open it from the Start menu (and the desktop, if you like). Its launcher has all the settings; your saves and save states live in the install folder.",
-                     x, y + 62, w, 19, C_TEXT, 1);
+            y = wrap("Beyond Oasis is in your Start menu.", x, y + 62, w, 19, C_TEXT, 1);
             checkbox(x, y + 24, "Put a shortcut on the desktop", desktop_icon, B_DESKTOP);
-            checkbox(x, y + 64, "Start the game now", launch_after, B_LAUNCH);
-            button(1010, 596, 170, 52, "FINISH", 1, B_FINISH);
+            y = wrap("Using a game launcher such as Quiver, LaunchBox or Steam? Point it at BeyondOasis.exe in the game's folder.",
+                     x, y + 84, w, 17, C_DIM, 1);
+            button(930, 596, 248, 56, "PLAY NOW", 1, B_FINISH);
+            button(670, 596, 244, 56, "OPEN FOLDER", 0, B_OPEN);
         }
         SDL_UnlockMutex(lock);
         break;
     }
     case PAGE_UNINSTALL:
         title_text("REMOVE BEYOND OASIS", 32, 5, x, y);
-        y = wrap("This removes Beyond Oasis from this PC: the game, its build tools and the shortcuts. Your ROM file elsewhere is not touched.", x, y + 62, w, 19, C_TEXT, 1);
+        y = wrap("This removes Beyond Oasis from this PC: the game and its shortcuts. Your ROM file elsewhere is not touched.", x, y + 62, w, 19, C_TEXT, 1);
         ui_draw_text(folder, BODY, 17, 400, 0, x, y + 10, C_DIM, C_DIM, 1);
         checkbox(x, y + 54, "Keep my settings, saves and save states (in the install folder)", keep_saves, B_KEEP);
         button(1010, 596, 170, 52, "REMOVE", 1, B_REMOVE);
@@ -378,6 +334,7 @@ static void browse_folder(void) {
 }
 
 static void browse_rom(void) {
+    found_in = NULL;
     static char files[16 * MAX_PATH];
     files[0] = 0;
     OPENFILENAMEA of = { .lStructSize = sizeof of };
@@ -416,6 +373,11 @@ static void progress_line(const char *s) {
     SDL_UnlockMutex(lock);
 }
 
+static bool same_file(const char *a, const char *b) {
+    char fa[MAX_PATH], fb[MAX_PATH];
+    return GetFullPathNameA(a, MAX_PATH, fa, NULL) && GetFullPathNameA(b, MAX_PATH, fb, NULL) && !_stricmp(fa, fb);
+}
+
 /* Copies each ROM picked into <folder>\rom under its version's name; out gets their paths,
  * separated by | for install.ps1. */
 static bool copy_roms(char *out, size_t n) {
@@ -427,51 +389,117 @@ static bool copy_roms(char *out, size_t n) {
         if (!picked[v][0]) continue;
         char to[MAX_PATH];
         snprintf(to, sizeof to, "%s\\%s.md", dir, versions[v].name);
-        if (_stricmp(to, picked[v]) && !CopyFileA(picked[v], to, FALSE)) return false;
+        if (!same_file(to, picked[v])) {    /* out of its .zip, if it is in one */
+            static uint8_t data[ROM_FILE_SIZE];
+            char sum[41];
+            const char *why;
+            if (!rom_file_read(picked[v], data, sum, &why) || strcmp(sum, versions[v].sha1)) return false;
+            FILE *f = fopen(to, "wb");
+            bool ok = f && fwrite(data, 1, sizeof data, f) == sizeof data;
+            if (f) ok &= !fclose(f);
+            if (!ok) return false;
+        }
         snprintf(out + strlen(out), n - strlen(out), "%s%s", out[0] ? "|" : "", to);
     }
     return out[0] != 0;
+}
+
+/* Copies the zip appended to this program to a file. */
+static bool save_payload(const char *zip) {
+    FILE *self = fopen(exe_path, "rb");
+    char tag[9] = "";
+    uint64_t size = 0;
+    bool ok = self && !_fseeki64(self, -16, SEEK_END) && fread(&size, 8, 1, self) == 1 && fread(tag, 1, 8, self) == 8 &&
+              !memcmp(tag, "BOAPAYLD", 8) && size > 0;
+    FILE *out = ok ? fopen(zip, "wb") : NULL;
+    if (out && !_fseeki64(self, -16 - (long long)size, SEEK_END)) {
+        static char buf[1 << 16];
+        uint64_t left = size;
+        while (left && ok) {
+            size_t n = fread(buf, 1, left < sizeof buf ? (size_t)left : sizeof buf, self);
+            ok = n > 0 && fwrite(buf, 1, n, out) == n;
+            left -= n;
+        }
+    } else ok = false;
+    if (out) ok &= !fclose(out);
+    if (self) fclose(self);
+    return ok;
+}
+
+static void remove_tree(const char *path);
+
+/* Play from the ROM: the ready-made game goes into the folder. */
+static bool install_play(void) {
+    char from[MAX_PATH], to[MAX_PATH], src[MAX_PATH], cmd[3 * MAX_PATH + 128];
+    snprintf(to, sizeof to, "%s\\" GAME_EXE, folder);
+    if (source_dir[0]) snprintf(from, sizeof from, "%s\\play\\" GAME_EXE, source_dir);
+    else {
+        char zip[MAX_PATH];
+        snprintf(zip, sizeof zip, "%s\\setup.tmp.zip", folder);
+        snprintf(src, sizeof src, "%s\\setup.tmp", folder);
+        snprintf(from, sizeof from, "%s\\" GAME_EXE, src);
+        CreateDirectoryA(src, NULL);
+        snprintf(cmd, sizeof cmd, "\"%s\" -xf \"%s\" -C \"%s\" --strip-components=2 src/play/" GAME_EXE, tar_exe(), zip, src);
+        bool ok = save_payload(zip) && run_hidden(cmd, NULL) == 0;
+        DeleteFileA(zip);
+        if (!ok) { remove_tree(src); progress_line("@@error Could not unpack the game. Setup may be damaged: download it again."); return false; }
+    }
+    progress_line("@@ 70 Copying your ROM");
+    static char rom[VERSIONS * MAX_PATH];
+    bool roms = copy_roms(rom, sizeof rom);
+    progress_line("@@ 90 Installing the game");
+    bool ok = roms && CopyFileA(from, to, FALSE);
+    if (!source_dir[0]) remove_tree(src);
+    if (!roms) { progress_line("@@error Could not copy your ROM into the folder."); return false; }
+    if (!ok) { progress_line("@@error Could not replace the game. Close Beyond Oasis if it is running, then try again."); return false; }
+    /* An earlier install that built the game left its source and tools: not needed any more. */
+    snprintf(src, sizeof src, "%s\\source\\tools\\install.ps1", folder);
+    char git[MAX_PATH];                 /* never a checkout of someone's own */
+    snprintf(git, sizeof git, "%s\\source\\.git", folder);
+    if (GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES && GetFileAttributesA(git) == INVALID_FILE_ATTRIBUTES) {
+        progress_line("@@ 95 Removing the build tools, not needed any more");
+        snprintf(src, sizeof src, "%s\\source", folder);
+        remove_tree(src);
+    }
+    progress_line("@@ 100 Done");
+    return true;
+}
+
+static int stopped(void) {
+    SDL_LockMutex(lock);
+    prog.done = prog.failed = true;
+    SDL_UnlockMutex(lock);
+    return 1;
 }
 
 static int SDLCALL install_thread(void *arg) {
     (void)arg;
     char src[MAX_PATH], cmd[4 * MAX_PATH + 512];
     SHCreateDirectoryExA(NULL, folder, NULL);
+    if (!build_first) {
+        progress_line("@@ 10 Unpacking the game");
+        if (!install_play()) return stopped();
+        SDL_LockMutex(lock);
+        prog.done = true;
+        SDL_UnlockMutex(lock);
+        return 0;
+    }
     /* The source: the payload unpacked into <folder>\source, or a folder given for testing. */
     if (source_dir[0]) snprintf(src, sizeof src, "%s", source_dir);
     else {
         progress_line("@@ 1 Unpacking the source");
         snprintf(src, sizeof src, "%s\\source", folder);
-        FILE *self = fopen(exe_path, "rb");
-        char tag[9] = "";
-        uint64_t size = 0;
-        bool ok = self && !_fseeki64(self, -16, SEEK_END) && fread(&size, 8, 1, self) == 1 && fread(tag, 1, 8, self) == 8 &&
-                  !memcmp(tag, "BOAPAYLD", 8) && size > 0;
         char zip[MAX_PATH];
         snprintf(zip, sizeof zip, "%s\\source.zip", folder);
-        FILE *out = ok ? fopen(zip, "wb") : NULL;
-        if (out && !_fseeki64(self, -16 - (long long)size, SEEK_END)) {
-            static char buf[1 << 16];
-            uint64_t left = size;
-            while (left && ok) {
-                size_t n = fread(buf, 1, left < sizeof buf ? (size_t)left : sizeof buf, self);
-                ok = n > 0 && fwrite(buf, 1, n, out) == n;
-                left -= n;
-            }
-        } else ok = false;
-        if (out) fclose(out);
-        if (self) fclose(self);
-        if (ok) {
-            SHCreateDirectoryExA(NULL, src, NULL);
-            snprintf(cmd, sizeof cmd, "\"%s\" -xf \"%s\" -C \"%s\" --strip-components=1", tar_exe(), zip, src);
-            ok = run_hidden(cmd, NULL) == 0;
-        }
+        SHCreateDirectoryExA(NULL, src, NULL);
+        snprintf(cmd, sizeof cmd, "\"%s\" -xf \"%s\" -C \"%s\" --strip-components=1", tar_exe(), zip, src);
+        bool ok = save_payload(zip) && run_hidden(cmd, NULL) == 0;
         DeleteFileA(zip);
-        if (!ok) { progress_line("@@error Could not unpack the source (Setup.exe may be damaged: download it again)."); return 1; }
+        if (!ok) { progress_line("@@error Could not unpack the source. Setup may be damaged: download it again."); return stopped(); }
     }
     /* The ROM, copied in, for the installer. */
     static char rom[VERSIONS * MAX_PATH];
-    if (!copy_roms(rom, sizeof rom)) { progress_line("@@error Could not copy the ROMs into the install folder."); return 1; }
+    if (!copy_roms(rom, sizeof rom)) { progress_line("@@error Could not copy your ROM into the folder."); return stopped(); }
     snprintf(cmd, sizeof cmd, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%s\\tools\\install.ps1\" -Install \"%s\" -Rom \"%s\"",
              src, folder, rom);
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
@@ -484,7 +512,7 @@ static int SDLCALL install_thread(void *arg) {
     if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, src, &si, &pi)) {
         CloseHandle(rd); CloseHandle(wr);
         progress_line("@@error Could not start PowerShell.");
-        return 1;
+        return stopped();
     }
     CloseHandle(wr);
     child = pi.hProcess;
@@ -532,14 +560,12 @@ static void link_path(int csidl, char *out) {
     snprintf(out, MAX_PATH, "%s\\%s.lnk", base, APP_NAME);
 }
 
-static void finish_install(void) {
+/* The Start menu and the Installed apps entry, as soon as the game is in place. */
+static void register_install(void) {
     char app[MAX_PATH], lnk[MAX_PATH], setup[MAX_PATH], cmd[MAX_PATH + 32];
     snprintf(app, sizeof app, "%s\\" GAME_EXE, folder);
     link_path(CSIDL_PROGRAMS, lnk);
     shortcut(lnk, app, folder);
-    link_path(CSIDL_DESKTOPDIRECTORY, lnk);
-    if (desktop_icon) shortcut(lnk, app, folder);
-    else DeleteFileA(lnk);
     snprintf(setup, sizeof setup, "%s\\Setup.exe", folder);
     if (_stricmp(setup, exe_path)) CopyFileA(exe_path, setup, FALSE);
     HKEY k;
@@ -553,7 +579,17 @@ static void finish_install(void) {
         RegSetValueExA(k, "ModifyPath", 0, REG_SZ, (const BYTE *)cmd, (DWORD)strlen(cmd) + 1);
         RegCloseKey(k);
     }
-    if (launch_after) ShellExecuteA(NULL, "open", app, NULL, folder, SW_SHOWNORMAL);
+}
+
+/* Leaving the last page: the desktop shortcut as chosen, then the game or its folder. */
+static void finish_install(bool play, bool open) {
+    char app[MAX_PATH], lnk[MAX_PATH];
+    snprintf(app, sizeof app, "%s\\" GAME_EXE, folder);
+    link_path(CSIDL_DESKTOPDIRECTORY, lnk);
+    if (desktop_icon) shortcut(lnk, app, folder);
+    else DeleteFileA(lnk);
+    if (play) ShellExecuteA(NULL, "open", app, NULL, folder, SW_SHOWNORMAL);
+    if (open) ShellExecuteA(NULL, "open", folder, NULL, NULL, SW_SHOWNORMAL);
 }
 
 /* Deletes a folder and everything in it (SHFileOperation wants a double-null-ended path). */
@@ -606,21 +642,22 @@ static bool act(int id) {
         return false;
     }
     if (id == B_NEXT) {
-        if (page == PAGE_ROM) {
-            if (!picked_count()) return true;
+        if (page == PAGE_START) {
+            if (!picked_count()) { browse_rom(); return true; }
             prog = (typeof(prog)){ 0 };
             page = PAGE_INSTALL;
             SDL_CreateThread(install_thread, "install", NULL);
-        } else if (page < PAGE_ROM) page++;
+        }
     } else if (id == B_BACK) {
-        if (page == PAGE_FAILED) page = PAGE_ROM;
-        else if (page > PAGE_WELCOME) page--;
+        if (page == PAGE_FAILED) page = PAGE_START;
     } else if (id == B_BROWSE_DIR) browse_folder();
     else if (id == B_ROM) browse_rom();
     else if (id == B_DESKTOP) desktop_icon = !desktop_icon;
-    else if (id == B_LAUNCH) launch_after = !launch_after;
+    else if (id == B_PLAY) build_first = false;
+    else if (id == B_BUILD) build_first = true;
     else if (id == B_KEEP) keep_saves = !keep_saves;
-    else if (id == B_FINISH) { finish_install(); return false; }
+    else if (id == B_FINISH) { finish_install(true, false); return false; }
+    else if (id == B_OPEN) { finish_install(false, true); return false; }
     else if (id == B_REMOVE) { uninstall(); page = PAGE_REMOVED; }
     return true;
 }
@@ -662,8 +699,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--rom") && i + 1 < argc) take_rom(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 2 < argc) { page = atoi(argv[++i]); shot = argv[++i]; }
         else if (!strcmp(argv[i], "--install-test")) install_test = true;
+        else if (!strcmp(argv[i], "--build")) build_first = true;
     }
-    if (!picked_count()) find_installed();
+    if (!shot && !picked_count() && page == PAGE_START) find_installed();
+    if (!shot && !install_test && !picked_count() && page == PAGE_START) {
+        char dir[MAX_PATH];
+        snprintf(dir, sizeof dir, "%s", exe_path);
+        *strrchr(dir, '\\') = 0;
+        look_in(dir, "next to Setup");
+        if (downloads_folder(dir, sizeof dir)) look_in(dir, "in your Downloads folder");
+    }
     lock = SDL_CreateMutex();
     if (install_test) {
         print_progress = true;
@@ -673,7 +718,8 @@ int main(int argc, char **argv) {
     }
     if (shot) {
         ui_begin(1280, 720);
-        if (page == PAGE_INSTALL) { prog.percent = 62; snprintf(prog.what, sizeof prog.what, "Recompiling and building (a few minutes)"); prog.nlog = 2;
+        if (page == PAGE_INSTALL && !build_first) { prog.percent = 70; snprintf(prog.what, sizeof prog.what, "Copying your ROM"); }
+        else if (page == PAGE_INSTALL) { prog.percent = 62; snprintf(prog.what, sizeof prog.what, "Recompiling and building (a few minutes)"); prog.nlog = 2;
                                     snprintf(prog.log[0], 200, "[214/347] Building C object CMakeFiles/recomp.dir/generated/recomp_07.c.obj");
                                     snprintf(prog.log[1], 200, "[215/347] Building C object CMakeFiles/recomp.dir/generated/recomp_08.c.obj"); }
         draw_page(1);
@@ -692,6 +738,7 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) {
                 if (page == PAGE_INSTALL && child) TerminateProcess(child, 1);
+                if (page == PAGE_DONE) finish_install(false, false);
                 running = false;
             } else if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN) {
                 int ww, wh, mx = e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x, my = e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y;
@@ -703,6 +750,7 @@ int main(int argc, char **argv) {
                         if (hovering(&buttons[k])) { if (!act(buttons[k].id)) running = false; break; }
             } else if (e.type == SDL_KEYDOWN) {
                 SDL_Keycode key = e.key.keysym.sym;
+                if (key == SDLK_ESCAPE && page == PAGE_DONE) finish_install(false, false);
                 if (key == SDLK_TAB || key == SDLK_RIGHT || key == SDLK_DOWN || key == SDLK_LEFT || key == SDLK_UP) {
                     int at = 0, dir = key == SDLK_LEFT || key == SDLK_UP || (key == SDLK_TAB && (SDL_GetModState() & KMOD_SHIFT)) ? -1 : 1;
                     for (int k = 0; k < nbuttons; k++) if (buttons[k].id == focus) at = k;
@@ -715,12 +763,12 @@ int main(int argc, char **argv) {
                     if (!act(id)) running = false;
                 } else if (key == SDLK_ESCAPE && page != PAGE_INSTALL) running = false;
             } else if (e.type == SDL_DROPFILE) {    /* a ROM dropped on the window */
-                if (page == PAGE_ROM) take_rom(e.drop.file);
+                if (page == PAGE_START) { found_in = NULL; take_rom(e.drop.file); }
                 SDL_free(e.drop.file);
             }
         }
         SDL_LockMutex(lock);
-        if (page == PAGE_INSTALL && prog.done) page = prog.failed ? PAGE_FAILED : PAGE_DONE;
+        if (page == PAGE_INSTALL && prog.done) { page = prog.failed ? PAGE_FAILED : PAGE_DONE; if (!prog.failed) register_install(); }
         SDL_UnlockMutex(lock);
         int w, h;
         SDL_GetRendererOutputSize(ren, &w, &h);

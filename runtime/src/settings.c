@@ -5,6 +5,7 @@
 #include "input.h"
 #include "texpack.h"
 #include "game.h"
+#include "romfile.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,6 +164,35 @@ bool settings_use_rom(const char *path) {
     snprintf(settings.language, sizeof settings.language, "%s", v->id);
     return true;
 }
+
+static bool file_there(const char *path) {
+    FILE *f = path[0] ? fopen(path, "rb") : NULL;
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+void settings_find_roms(const char *dir) {
+    static char files[32][ROM_PATH_MAX];
+    int n = rom_files_in(dir, files, 32);
+    for (int k = 0; k < n; k++) {
+        for (char *p = files[k]; *p; p++) if (*p == '\\') *p = '/';
+        bool known = false;
+        for (int i = 0; i < SETTINGS_VERSIONS; i++) known |= !strcmp(files[k], settings.rom_paths[i]);
+        if (known) continue;
+        const GameVersion *v = bus_rom_version(files[k]);
+        if (!v) continue;
+        int i = version_index(v->id);
+        if (!file_there(settings.rom_paths[i])) snprintf(settings.rom_paths[i], sizeof settings.rom_paths[0], "%s", files[k]);
+    }
+    if (file_there(settings.rom_path)) return;
+    /* Nothing to play yet: the language chosen before, else the first there is. */
+    int play = version_index(settings.language);
+    if (play < 0 || !file_there(settings.rom_paths[play]))
+        for (play = 0; play < SETTINGS_VERSIONS && !file_there(settings.rom_paths[play]);) play++;
+    if (play < SETTINGS_VERSIONS) settings_use_rom(settings.rom_paths[play]);
+}
+
+bool settings_have_rom(void) { return file_there(settings.rom_path); }
 
 /* The languages to choose from, in config/versions.json order. */
 static int languages(int *out) {

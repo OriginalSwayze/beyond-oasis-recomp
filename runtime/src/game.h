@@ -10,21 +10,31 @@
 /* The console a cartridge expects: it reads the region from the version register. */
 enum { REGION_US, REGION_EU, REGION_JP };
 
+/* Instructions the engine changes (config/patches.json), for patched.c. */
+typedef struct {
+    uint32_t sprite_cull[10], cam_min_test, cam_min_set, cam_max_load;         /* widescreen */
+    uint32_t player_damage, hit_damage[4], player_speed[4];                    /* cheats */
+    uint32_t item_drop, item_place;                                            /* randomizer */
+} GamePatches;
+
 typedef struct GameVersion {
     const char *id, *name, *language, *sha1;
     const char *title;                          /* as sold, for the launcher's case */
     int region;
-    const RecompEntry *const *tables;           /* the recompiled code, NULL-terminated */
+    const RecompEntry *const *tables;           /* the recompiled code, NULL-terminated; empty: runs from the ROM */
     uint32_t vblank_send_list;                  /* V blank: about to send the sprite list */
     uint32_t tick_end_wait, tick_waits[8], tick_from[2];                        /* speed statistics */
     uint32_t scroll_column, scroll_row, init_layer, clear_plane_at, redraw_rect;   /* widescreen */
     uint32_t anchor_d1_a4[3], anchor_d2_d3, object_drawn[6];                      /* smooth motion */
     uint32_t driver_update, driver_cmd, driver_cmd_go;                          /* sound driver */
+    GamePatches patches;
 } GameVersion;
 
 /* config/versions.json order: us, eu, fr, de, es, jp. */
 #define GAME_VERSION_COUNT 6
-extern const GameVersion *const game_versions[GAME_VERSION_COUNT];   /* NULL: not built */
+extern const GameVersion *const game_versions[GAME_VERSION_COUNT];   
+/* The stand-in for the instruction at pc, if it is one the engine changes (patched.c), or NULL. */
+RecompBlock patched_fn(uint32_t pc);
 extern const GameVersion *game;                                     /* the one loaded */
 
 const GameVersion *game_version_by_id(const char *id);

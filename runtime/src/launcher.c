@@ -620,7 +620,7 @@ static const Row tab_rows[TABS][9] = {
       { ROW_OPTION, "Water", OPT_WATER, "Water swells, foams at the shore, glints and reflects what stands above it." },
       { ROW_OPTION, "Footsteps", OPT_FOOTSTEPS, "Ali kicks up dust, grass or splashes as he walks." },
       { ROW_OPTION, "Combat info", OPT_COMBAT, "Damage numbers rise from enemies; health bars show what they have left." } },
-    { { ROW_ROM, "ROM", 0, "Your cartridge file. Add another country's to play in its language." },
+    { { ROW_ROM, "ROM", 0, "Your cartridge file, or a .zip with it. You can also drop it on this window." },
       { ROW_OPTION, "Language", OPT_LANGUAGE, "The version of the game played: each country's cartridge has its own language." },
       { ROW_OPTION, "Smooth motion", OPT_SMOOTH, "Moves everything smoothly between the game's 30 Hz updates." },
       { ROW_OPTION, "Sprite flicker fix", OPT_FLICKER, "Lifts the hardware's sprites-per-line limit, so nothing flickers." },
@@ -1043,7 +1043,7 @@ static void build_case(void) {
     float bottom = logo.w ? foil_art(&case_surf, &logo, cx, CASE_Y + 46, 320, FOIL_GOLD, 1.0f, .7f) : CASE_Y + 150;
     if (!logo.w) {                      /* the version's title, smaller for the longer ones */
         int len = (int)strlen(game ? game->title : "BEYOND OASIS");
-        foil_text(&case_surf, game ? game->title : "BEYOND OASIS", "Palatino Linotype", len > 12 ? 44 * 12 / len : 44, 700,
+        foil_text(&case_surf, game ? game->title : "BEYOND OASIS", "Palatino Linotype", !game ? 36 : len > 12 ? 44 * 12 / len : 44, 700,
                   len > 12 ? 4 : 6, cx, CASE_Y + 110, -.9f, FOIL_GOLD);
     }
     float room = foot - 24 - (bottom + 26);               /* the armlet fills the space down to the rule */
@@ -1167,13 +1167,24 @@ static void reload_rom(void) {
     music_start();
 }
 
+/* A ROM picked or dropped on the window. A version of the game becomes the one played (and
+ * its language); any other file is kept as picked, so the row says what is wrong with it. */
+static void take_rom(const char *file) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s", file);
+    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+    if (!settings_use_rom(path)) snprintf(settings.rom_path, sizeof settings.rom_path, "%s", path);
+    reload_rom();
+    if (rom_ok) ui.selected = ITEM_PLAY;
+}
+
 static void choose_rom(SDL_Window *win) {
 #ifdef _WIN32
     wchar_t file[1024] = L"";
     OPENFILENAMEW ofn = { 0 };
     ofn.lStructSize = sizeof ofn;
     (void)win;
-    ofn.lpstrFilter = L"Genesis / Mega Drive ROM (*.md;*.bin;*.gen;*.smd)\0*.md;*.bin;*.gen;*.smd\0All files\0*.*\0";
+    ofn.lpstrFilter = L"Genesis / Mega Drive ROM (*.md;*.bin;*.gen;*.zip)\0*.md;*.bin;*.gen;*.zip\0All files\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = 1024;
     ofn.lpstrTitle = L"Choose your Beyond Oasis / Story of Thor ROM";
@@ -1181,11 +1192,7 @@ static void choose_rom(SDL_Window *win) {
     if (!GetOpenFileNameW(&ofn)) return;
     char path[1024];
     WideCharToMultiByte(CP_UTF8, 0, file, -1, path, sizeof path, NULL, NULL);
-    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
-    /* A version this build has becomes the one played (and its language); any other file
-     * is kept as picked, so the row says what is wrong with it. */
-    if (!settings_use_rom(path)) snprintf(settings.rom_path, sizeof settings.rom_path, "%s", path);
-    reload_rom();
+    take_rom(path);
 #else
     (void)win;
 #endif
@@ -1271,6 +1278,7 @@ int launcher_run(const char *ini_path) {
             }
             switch (e.type) {
             case SDL_QUIT: result = 0; break;
+            case SDL_DROPFILE: take_rom(e.drop.file); SDL_free(e.drop.file); break;
             case SDL_MOUSEMOTION: {
                 /* Mouse positions are in window points, which match the 1280x720 layout. */
                 int h = hit_test(e.motion.x, e.motion.y);

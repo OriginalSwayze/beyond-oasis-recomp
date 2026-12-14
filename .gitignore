@@ -10,5 +10,14 @@ build/
 generated/
 out/
 
+# The game as the builder leaves it at the top of the folder, and what it writes there.
+/BeyondOasis.exe
+/settings.ini
+/*.srm
+/states*/
+/stats*.ini
+/*.cache
+/texture_packs/
+
 # The builder's portable tools (downloaded, never committed).
 toolchain/

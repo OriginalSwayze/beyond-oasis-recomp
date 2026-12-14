@@ -2,10 +2,12 @@
 //   generated/<id>/recomp_00.c .. recomp_15.c  - block functions plus a per-file table
 //   generated/<id>/version.c                  - the version's tables and hook addresses
 //   generated/versions.c                      - the versions built (all of config/versions.json,
-//                                               NULL for the ones not set up)
+//                                               the ones not set up run from their ROM)
+// With --from-rom <folder>: no ROM is read and no game code is written; every version runs
+// from the player's ROM (the ready-to-play release). The files go to <folder>.
 // The file counts are fixed so the build system knows the outputs in advance.
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { ROOT, VERSIONS, loadRoms } from './lib/rom.mjs';
 import { trace } from './lib/trace.mjs';
 import { loadExtraEntries } from './lib/inputs.mjs';
@@ -25,13 +27,16 @@ const cstr = (s) => JSON.stringify(s).replace(/[\u0080-￿]/g, (c) =>
   [...Buffer.from(c, 'utf8')].map((b) => `\\x${b.toString(16)}`).join('') + '""');
 const REGION = { us: 'REGION_US', eu: 'REGION_EU', jp: 'REGION_JP' };
 
+const fromRom = process.argv[2] === '--from-rom';
+const OUT = fromRom ? resolve(process.argv[3]) : join(ROOT, 'generated');
+
 const built = new Set();
-for (const { version, rom } of loadRoms()) {
+for (const { version, rom } of fromRom ? [] : loadRoms()) {
   const { addresses, patches } = configFor(version.id);
   usePatches(patches);
   const t = trace(rom, loadExtraEntries(version.id));
   const parts = t.blocks.flatMap((b) => genBlock(rom, b));
-  const id = version.id, outDir = join(ROOT, 'generated', id);
+  const id = version.id, outDir = join(OUT, id);
   mkdirSync(outDir, { recursive: true });
 
   const per = Math.ceil(parts.length / CHUNKS);
@@ -43,8 +48,16 @@ for (const { version, rom } of loadRoms()) {
       `\nconst RecompEntry recomp_table_${id}_${String(c).padStart(2, '0')}[] = {\n${table}\n    { 0, 0 }\n};\n`);
   }
   const chunks = [...Array(CHUNKS).keys()].map((c) => `recomp_table_${id}_${String(c).padStart(2, '0')}`);
+  writeIfChanged(join(outDir, 'version.c'), versionFile(version, addresses, patches, chunks));
+  built.add(id);
+  console.log(`${version.name}: recompiled ${parts.length} block functions from ${t.blocks.length} blocks`);
+}
+
+// version.c: what the runtime knows of a version. No chunks: it runs from its ROM.
+function versionFile(version, addresses, patches, chunks) {
+  const id = version.id, p = patches;
   const a = addresses, list = (xs) => `{ ${xs.map(hex).join(', ')} }`;
-  writeIfChanged(join(outDir, 'version.c'), header + '#include "game.h"\n\n' +
+  return header + '#include "game.h"\n\n' +
     chunks.map((n) => `extern const RecompEntry ${n}[];`).join('\n') +
     `\n\nstatic const RecompEntry *const tables[] = {\n${chunks.map((n) => `    ${n},`).join('\n')}\n    0\n};\n\n` +
     `const GameVersion game_version_${id} = {\n` +
@@ -60,21 +73,27 @@ for (const { version, rom } of loadRoms()) {
     `    .anchor_d1_a4 = ${list(a.anchor_d1_a4)}, .anchor_d2_d3 = ${hex(a.anchor_d2_d3)},\n` +
     `    .object_drawn = ${list(a.object_drawn)},\n` +
     `    .driver_update = ${hex(a.driver_update)}, .driver_cmd = ${hex(a.driver_cmd)}, .driver_cmd_go = ${hex(a.driver_cmd_go)},\n` +
-    `};\n`);
-  built.add(id);
-  console.log(`${version.name}: recompiled ${parts.length} block functions from ${t.blocks.length} blocks`);
+    `    .patches = {\n` +
+    `        .sprite_cull = ${list(p.spriteCull.pcs)},\n` +
+    `        .cam_min_test = ${hex(p.cameraClamp.minTest)}, .cam_min_set = ${hex(p.cameraClamp.minSet)}, .cam_max_load = ${hex(p.cameraClamp.maxLoad)},\n` +
+    `        .player_damage = ${hex(p.playerDamage.pc)}, .hit_damage = ${list(Object.keys(p.hitDamage.pcs))},\n` +
+    `        .player_speed = ${list(Object.keys(p.playerSpeed.pcs))},\n` +
+    `        .item_drop = ${hex(p.randomDrop.dropPc)}, .item_place = ${hex(p.randomDrop.placePc)},\n` +
+    `    },\n` +
+    `};\n`;
 }
 
 // Every version has an entry, so the build's file list does not depend on which were set up;
-// a version not set up gets an empty one (and is NULL in the list).
+// a version not set up gets its addresses but no code, and runs from the player's ROM.
 for (const v of VERSIONS) {
   if (built.has(v.id)) continue;
-  const outDir = join(ROOT, 'generated', v.id);
+  const outDir = join(OUT, v.id);
   mkdirSync(outDir, { recursive: true });
   for (let c = 0; c < CHUNKS; c++) writeIfChanged(join(outDir, `recomp_${String(c).padStart(2, '0')}.c`), header + '/* This version is not set up. */\n');
-  writeIfChanged(join(outDir, 'version.c'), header + '/* This version is not set up. */\n');
+  const { addresses, patches } = configFor(v.id);
+  writeIfChanged(join(outDir, 'version.c'), versionFile(v, addresses, patches, []));
 }
-writeIfChanged(join(ROOT, 'generated', 'versions.c'), header + '#include "game.h"\n\n' +
-  VERSIONS.filter((v) => built.has(v.id)).map((v) => `extern const GameVersion game_version_${v.id};`).join('\n') +
+writeIfChanged(join(OUT, 'versions.c'), header + '#include "game.h"\n\n' +
+  VERSIONS.map((v) => `extern const GameVersion game_version_${v.id};`).join('\n') +
   `\n\nconst GameVersion *const game_versions[GAME_VERSION_COUNT] = {\n` +
-  VERSIONS.map((v) => `    ${built.has(v.id) ? `&game_version_${v.id}` : 'NULL'},`).join('\n') + '\n};\n');
+  VERSIONS.map((v) => `    &game_version_${v.id},`).join('\n') + '\n};\n');

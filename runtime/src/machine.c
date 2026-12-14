@@ -55,7 +55,7 @@ static void note_block(uint32_t at, int cycles) {
     motion_block(at);
     if (is_wait(at)) stat_wait_cycles += (uint64_t)cycles;
     /* A tick arrives from the code just before the wait (not back from an interrupt). */
-    if (at == game->tick_end_wait && last >= game->tick_from[0] && last <= game->tick_from[1]) {
+    if (at == game->tick_end_wait && last >= game->tick_from[0] && last < game->tick_end_wait) {
         stat_ticks++;
         if (bus.ram[0x1654] == 0 && bus.ram[0x1655] == 0) stat_late_ticks++;
     }
@@ -69,7 +69,7 @@ static uint8_t overridden[ROM_SIZE / 16];  /* one bit per even address replaced 
 static RecompBlock generated_fn(uint32_t pc) {
     for (int t = 0; game->tables[t]; t++)
         for (const RecompEntry *e = game->tables[t]; e->fn; e++) if (e->pc == pc) return e->fn;
-    return NULL;
+    return patched_fn(pc);
 }
 
 /* Replaces the code at pc with hand-written C; NULL restores the generated code. */
@@ -91,6 +91,9 @@ static void recomp_init(void) {
     memset(overridden, 0, sizeof overridden);
     for (int t = 0; game->tables[t]; t++)
         for (const RecompEntry *e = game->tables[t]; e->fn; e++) recomp_fn[e->pc >> 1] = e->fn;
+    /* The engine's changes where there is no recompiled code: everywhere when running from
+     * the ROM, else in code the tracer did not find. */
+    for (uint32_t pc = 0; pc < ROM_SIZE; pc += 2) if (!recomp_fn[pc >> 1]) recomp_fn[pc >> 1] = patched_fn(pc);
 }
 
 int gen_int_ack(int level) {
@@ -200,6 +203,47 @@ void gen_instr_hook(unsigned int pc) {
     if (machine_opts.verify) verify_hook(pc);
 }
 
+/* --patch-check: every patched instruction (config/patches.json) as the recompiler wrote it
+ * against its stand-in for play from the ROM (patched.c), on random registers, RAM and cheat
+ * settings. Needs a build with the loaded version's recompiled code. */
+int machine_patch_check(void) {
+    if (!game->tables[0]) { printf("patch check: this build has no recompiled code to compare with\n"); return 1; }
+    static uint8_t ram[0x10000], after[0x10000];
+    const uint32_t bases[4] = { 0xFF19E8, 0xFF2000, 0xFF4100, 0xFF7F00 };
+    int patches = 0, failed = 0;
+    srand(1);
+    for (uint32_t pc = 0; pc < ROM_SIZE; pc += 2) {
+        RecompBlock a = patched_fn(pc), b = a ? generated_fn(pc) : NULL;
+        if (!a) continue;
+        patches++;
+        if (b == a) { printf("patch check: $%06X is not in the recompiled code (its stand-in runs)\n", pc); continue; }
+        bool same = true;
+        for (int n = 0; same && n < 5000; n++) {
+            for (int k = 0; k < 0x10000; k++) ram[k] = n % 50 ? ram[k] : (uint8_t)(rand() >> 4);
+            for (int k = 0; k < 16; k++) REG_DA[k] = (uint32_t)rand() << 17 ^ (uint32_t)rand() << 4 ^ (uint32_t)rand();
+            A(0) = bases[rand() & 3]; A(6) = bases[rand() & 3];
+            FLAG_N = rand() & 0x80; FLAG_V = rand() & 0x80; FLAG_Z = (unsigned)rand() & 1; FLAG_C = rand() & 0x100; FLAG_X = rand() & 0x100;
+            patch_cull_left = (uint32_t)(rand() % 64); patch_cull_widen = (uint32_t)(rand() % 128); patch_cam_margin = rand() % 64;
+            patch_no_damage = rand() & 1; patch_attack = rand() & 3; patch_speed = 100 + 25 * (rand() % 5); patch_random = rand() % 3;
+            m68ki_cpu_core before = m68ki_cpu;
+            memcpy(bus.ram, ram, sizeof ram);
+            m68ki_remaining_cycles = 1;                 /* the block stops after one instruction */
+            uint32_t next = b(pc);
+            int left = m68ki_remaining_cycles;
+            m68ki_cpu_core cpu = m68ki_cpu;
+            memcpy(after, bus.ram, sizeof after);
+            m68ki_cpu = before;
+            memcpy(bus.ram, ram, sizeof ram);
+            m68ki_remaining_cycles = 1;
+            same = a(pc) == next && left == m68ki_remaining_cycles && !memcmp(&cpu, &m68ki_cpu, sizeof cpu) &&
+                   !memcmp(after, bus.ram, sizeof after);
+        }
+        if (!same) { failed++; printf("patch check: $%06X differs\n", pc); }
+    }
+    printf("patch check, %s: %d patched instructions, %d differ\n", game->name, patches, failed);
+    return failed != 0;
+}
+
 double machine_frame_s(void) { return game_is_pal() ? 1.0 / 49.701459 : 1.0 / 59.922743; }
 
 void machine_reset(void) {
@@ -257,6 +301,9 @@ static void run(int cycles) {
             cpu_clock += (uint64_t)seg_done;
             piece_start = m68ki_remaining_cycles = 0;
         }
+        /* A version without recompiled code runs from its ROM, an instruction at a time; the
+         * engine's hooks and patches (recomp_fn) still take the instructions they stand in for. */
+        bool from_rom = !game->tables[0];
         while (native && seg_done < budget) {
             uint32_t pc = REG_PC & 0xFFFFFF;
             RecompBlock fn = pc < ROM_SIZE && !m68ki_cpu.stopped ? recomp_fn[pc >> 1] : NULL;
@@ -286,6 +333,7 @@ static void run(int cycles) {
             seg_done += used;
             stat_interp_cycles += (uint64_t)used;
             cpu_clock += (uint64_t)used;
+            if (from_rom) note_block(pc, used);
             piece_start = m68ki_remaining_cycles = 0;
         }
         overrun = seg_done - budget;

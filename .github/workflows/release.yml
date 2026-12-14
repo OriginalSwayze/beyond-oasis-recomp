@@ -1,7 +1,10 @@
-# Pushing a tag like v1.2 makes a release with two downloads, neither with any game code in
+# Pushing a tag like v1.2 makes a release with three downloads, neither with any game code in
 # it (the game is built from each player's own ROM on their PC):
-#   - the installer: Setup.exe with this repository and its third-party submodules appended
-#     as a zip (setup/setup.c reads it back), which builds and installs the game;
+#   - the ready-to-play zip: BeyondOasis.exe built with -DFROM_ROM=ON, which plays from the
+#     player's ROM (tools/package.sh);
+#   - the installer: Setup.exe with that program, this repository and its third-party
+#     submodules appended as a zip (setup/setup.c reads it back). It installs the ready-made
+#     game, or builds it first if the player wants that;
 #   - the builder zip: the same files to unzip, for "Build Beyond Oasis.bat" (GitHub's own
 #     "Source code" zips leave the submodules out).
 # The release's description is docs/release-<tag>.md (what changed), if there is one,
@@ -17,17 +20,17 @@ permissions:
 
 env:
   NOTES: |
-    **Download `Beyond-Oasis-Setup-${{ github.ref_name }}.exe`** below and run it.
+    ## Download
 
-    1. Setup asks where to install (your user's Programs folder by default; no administrator rights needed).
-    2. Pick your own ROM: Beyond Oasis (USA), or The Story of Thor from Europe, France, Germany, Spain or Japan (.md, .bin or .gen, or a .zip with one inside). Pick several to switch between their languages in the game. Each is checked as you pick it.
-    3. Setup downloads the build tools it needs (Node.js, CMake, Ninja and LLVM-MinGW, about 260 MB, from their publishers, checked against pinned SHA-256s) into the install folder, builds the game from your ROMs (a few minutes), and adds Beyond Oasis to the Start menu.
+    You need your own ROM of Beyond Oasis (USA), or The Story of Thor from Europe, France, Germany, Spain or Japan (.md, .bin, .gen or .zip). No part of the game is included.
 
-    To update later, run the new Setup: it keeps your settings, saves and save states. To remove the game, use Settings > Apps > Beyond Oasis Recomp > Uninstall.
+    **Easiest: `Beyond-Oasis-Setup-${{ github.ref_name }}.exe`.** Run it, check that it found your ROM (or choose it), and press Install. It is ready in seconds. You can also choose to build the game on your PC first; it plays the same.
 
-    Prefer no installer? Download `Beyond-Oasis-Recomp-${{ github.ref_name }}.zip` instead, unzip it anywhere and double-click **Build Beyond Oasis.bat**.
+    **No installer, or using Quiver, LaunchBox or Steam: `Beyond-Oasis-Recomp-${{ github.ref_name }}.zip`.** Unzip it, put your ROM in the `rom` folder and open `BeyondOasis.exe`.
 
-    No part of the game is included in this release. You need your own copy of the cartridge.
+    **To build it by hand: `Beyond-Oasis-Builder-${{ github.ref_name }}.zip`.** Unzip it and open **Build Beyond Oasis.bat**. It downloads about 260 MB of build tools and takes a few minutes.
+
+    To update, run the new Setup, or unzip the new version over the old folder. Settings, saves and save states are kept. Windows may warn that the program is not code-signed: choose **More info**, then **Run anyway**.
 
 jobs:
   setup:
@@ -52,6 +55,14 @@ jobs:
           cmake -S . -B build/cmake -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           cmake --build build/cmake --target Setup
 
+      - name: Build the ready-made game (no ROM here, no game code in it)
+        run: |
+          cmake -S . -B build/play -G Ninja -DFROM_ROM=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build/play --target BeyondOasis
+          name="Beyond-Oasis-Recomp-${GITHUB_REF_NAME}.zip"
+          bash tools/package.sh build/play/BeyondOasis.exe "$name"
+          echo "READY=$name" >> "$GITHUB_ENV"
+
       - name: Append the source
         run: |
           name="Beyond-Oasis-Setup-${GITHUB_REF_NAME}.exe"
@@ -66,6 +77,8 @@ jobs:
             mkdir -p "$stage/src/$(dirname "$f")"
             cp "$f" "$stage/src/$f" || { echo "could not copy $f"; exit 1; }
           done
+          mkdir "$stage/src/play"
+          cp build/play/BeyondOasis.exe "$stage/src/play/"
           (cd "$stage" && 7z a -tzip -mx=9 source.zip src > /dev/null)
           cp "$stage/source.zip" source.zip
           cp build/cmake/Setup.exe "$name"
@@ -80,7 +93,9 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.SETUP }}
+          files: |
+            ${{ env.SETUP }}
+            ${{ env.READY }}
           body_path: release-notes.md
 
   builder-zip:
@@ -92,7 +107,7 @@ jobs:
 
       - name: Make the builder zip
         run: |
-          name="Beyond-Oasis-Recomp-${GITHUB_REF_NAME}"
+          name="Beyond-Oasis-Builder-${GITHUB_REF_NAME}"
           mkdir -p "stage/Beyond Oasis Recomp"
           git ls-files -z --recurse-submodules | xargs -0 cp -P --parents -t "stage/Beyond Oasis Recomp"
           # Symlinks (in the submodules' examples, which the build never uses) do not unzip on Windows.

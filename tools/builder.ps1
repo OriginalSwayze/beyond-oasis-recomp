@@ -4,9 +4,10 @@
 #   1. finds the build tools, or downloads portable copies of them into toolchain\ (the
 #      publishers' own releases, checked against pinned SHA-256s; nothing is installed into
 #      Windows, and deleting the folder removes them)
-#   2. asks for the ROM and checks it is Beyond Oasis (USA)
+#   2. asks for the ROM and checks it is Beyond Oasis or The Story of Thor
 #   3. recompiles the ROM to C and builds the game
-#   4. puts a "Beyond Oasis" shortcut on the desktop
+#   4. puts BeyondOasis.exe at the top of this folder and a shortcut to it on the desktop
+# To play without building anything, download the ready-to-play zip or Setup instead.
 # Once the game is built, running it again just starts the game (so a game launcher can point
 # at the .bat); after an update it rebuilds first. -Rebuild builds in any case. -NoSystemTools ignores tools already on
 # PATH and uses (or downloads) the portable ones; -NoShortcut leaves the desktop alone;
@@ -35,14 +36,14 @@ function Ask($question) {
 
 # ---- Already built? --------------------------------------------------------------------
 $Build = Join-Path $Root 'build\cmake'
-$Exe = Join-Path $Build 'BeyondOasis.exe'
+$Exe = Join-Path $Root 'BeyondOasis.exe'     # where players and game launchers look for it
 $Stamp = Join-Path $Build 'built-from.txt'
 
 # The source the game is built from, as one line: each file's path, size and time, hashed.
 # An update unzipped over the folder changes it.
 function SourceStamp {
     $files = @(Get-Item (Join-Path $Root 'CMakeLists.txt')) +
-             @(Get-ChildItem -Recurse -File (Join-Path $Root 'runtime'), (Join-Path $Root 'config'), (Join-Path $Root 'tools'))
+             @(Get-ChildItem -Recurse -File (Join-Path $Root 'runtime'), (Join-Path $Root 'config'), (Join-Path $Root 'tools'), (Join-Path $Root 'setup'))
     $list = ($files | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($Root.Length)) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) -join "`n"
     $sha = [Security.Cryptography.SHA256]::Create()
     return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($list))).Replace('-', '')
@@ -50,7 +51,7 @@ function SourceStamp {
 
 if (-not $Unattended -and -not $Rebuild -and (Test-Path $Exe) -and (Test-Path $Stamp)) {
     if (([IO.File]::ReadAllText($Stamp)).Trim() -eq (SourceStamp)) {
-        Start-Process -FilePath $Exe -WorkingDirectory $Build
+        Start-Process -FilePath $Exe -WorkingDirectory $Root
         exit 0
     }
 }
@@ -108,7 +109,7 @@ function Fetch($tool) {
 
 function Main {
     Write-Host 'Beyond Oasis Recomp builder' -ForegroundColor White
-    Say 'This builds the game for this PC from your own Beyond Oasis (USA) ROM.'
+    Say 'This builds the game for this PC from your own Beyond Oasis or Story of Thor ROM.'
     Say 'No part of the game comes with it: you need your own copy of the cartridge.'
 
     Step 'Build tools'
@@ -146,23 +147,25 @@ function Main {
     $rom = $null
     $local = Join-Path $Root 'local.json'
     if (Test-Path $local) {
-        $saved = (Get-Content $local -Raw | ConvertFrom-Json).romPath
-        if ($saved -and (Test-Path $saved)) {
+        $cfg = Get-Content $local -Raw | ConvertFrom-Json
+        $saved = @($cfg.romPath) + @($cfg.roms.PSObject.Properties | ForEach-Object { $_.Value }) |
+                 Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+        if ($saved) {
             & node tools/setup.mjs $saved
             if ($LASTEXITCODE -eq 0) { $rom = $saved }
         }
     }
     if (-not $rom -and $Unattended) { Fail 'No ROM picked yet (local.json).' }
     while (-not $rom) {
-        Say 'Pick your Beyond Oasis (USA) ROM (.md, .bin or .gen) in the window that opens.'
+        Say 'Pick your Beyond Oasis or Story of Thor ROM (.md, .bin or .gen) in the window that opens.'
         Add-Type -AssemblyName System.Windows.Forms
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Title = 'Your Beyond Oasis (USA) ROM'
+        $dlg.Title = 'Your Beyond Oasis or Story of Thor ROM'
         $dlg.Filter = 'Genesis ROMs (*.md;*.bin;*.gen)|*.md;*.bin;*.gen|All files (*.*)|*.*'
         if ($dlg.ShowDialog() -ne 'OK') { Fail 'Stopped: no ROM picked.' }
         & node tools/setup.mjs $dlg.FileName
         if ($LASTEXITCODE -eq 0) { $rom = $dlg.FileName }
-        else { Say 'That file is not Beyond Oasis (USA), unchanged and unheadered (.smd dumps need converting). Pick another.' }
+        else { Say 'That file is not Beyond Oasis or The Story of Thor, unchanged and unheadered (.smd dumps need converting). Pick another.' }
     }
 
     Step 'Recompiling and building (a few minutes the first time)'
@@ -173,25 +176,25 @@ function Main {
         & cmake -S . -B build/cmake -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
         if ($LASTEXITCODE -ne 0) { Fail 'CMake could not configure the build (see above).' }
     }
-    & cmake --build build/cmake
+    & cmake --build build/cmake --target BeyondOasis
     if ($LASTEXITCODE -ne 0) { Fail 'The build failed (see above).' }
     $exe = $Exe
+    try { Copy-Item (Join-Path $build 'BeyondOasis.exe') $exe -Force }
+    catch { Fail 'Could not replace BeyondOasis.exe. Close the game if it is running, then run this again.' }
     [IO.File]::WriteAllText($Stamp, (SourceStamp))
 
-    # The game remembers its ROM in settings.ini; set it there rather than in the shortcut,
-    # so moving the ROM later only needs picking it again in the game.
-    $ini = Join-Path $build 'settings.ini'
-    $lines = @()
-    $utf8 = New-Object System.Text.UTF8Encoding $false
-    if (Test-Path $ini) { $lines = @([IO.File]::ReadAllLines($ini, $utf8) | Where-Object { $_ -notmatch '^rom_path=' }) }
-    [IO.File]::WriteAllLines($ini, [string[]](@("rom_path=$rom") + $lines), $utf8)
+    # The game finds the ROMs in the rom folder next to it.
+    $roms = Join-Path $Root 'rom'
+    New-Item -ItemType Directory -Force $roms | Out-Null
+    $copy = Join-Path $roms (Split-Path -Leaf $rom)
+    if (-not (Test-Path -LiteralPath $copy)) { Copy-Item -LiteralPath $rom $copy }
 
     $lnk = '(none)'
     if (-not $NoShortcut) {
         $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Beyond Oasis.lnk'
         $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
         $sc.TargetPath = $exe
-        $sc.WorkingDirectory = $build
+        $sc.WorkingDirectory = $Root
         $sc.Description = 'Beyond Oasis Recomp'
         $sc.Save()
     }
@@ -200,7 +203,7 @@ function Main {
     Say "The game:          $exe"
     Say "Desktop shortcut:  $lnk"
     Say 'Saves, states and settings.ini live next to the game. Run this again to play; after an update it rebuilds first.'
-    if (-not $Unattended -and (Ask 'Play now?')) { Start-Process -FilePath $exe -WorkingDirectory $build; $script:Started = $true }
+    if (-not $Unattended -and (Ask 'Play now?')) { Start-Process -FilePath $exe -WorkingDirectory $Root; $script:Started = $true }
 }
 
 try { Main; $code = 0 }
