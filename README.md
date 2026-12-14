@@ -6,72 +6,76 @@ German, Spanish and Japanese (see [Languages](#languages)). No game data is incl
 repository: every tool reads your ROM and checks its SHA-1 (the list is in
 `config/versions.json`).
 
-It is a static recompilation, not a decompilation: at build time the game's 68000 machine
-code is translated into C from your ROM, and anything not yet covered runs on an
-interpreter.
+There are two ways to play, and they play the same:
+
+* **From the ROM:** a ready-made program runs the game's code straight from your ROM. Nothing
+  to build or download. The program has no game code in it.
+* **Built first:** a static recompilation. On your PC, the game's 68000 machine code is
+  translated into C from your ROM and built into the program; anything not covered runs on
+  the same interpreter as above.
 
 ## Playing it
 
 **You need your own ROM of the game:** Beyond Oasis (USA), or The Story of Thor from
-Europe, France, Germany, Spain or Japan. It is not included and never will be, and
-there is no ready-made game .exe to download: the built game contains the game's own code,
-translated to C, so it can only be made on your PC from your copy. The installer does that
-for you. It needs 64-bit Windows 10 or 11 and an internet connection for the first install.
+Europe, France, Germany, Spain or Japan. It is not included and never will be. It can be a
+`.md`, `.bin` or `.gen` file, or a `.zip` with one inside. You also need 64-bit Windows 10 or 11.
 
 ### Installing
 
 1. Download `Beyond-Oasis-Setup-<version>.exe` from
-   [Releases](https://github.com/OriginalSwayze/beyond-oasis-recomp/releases).
-2. Run it. If Windows SmartScreen says it protected your PC (the installer is not
-   code-signed), choose **More info**, then **Run anyway**.
-3. **Welcome:** read what it will do, then **Next**.
-4. **Install folder:** keep the default (`%LOCALAPPDATA%\Programs\Beyond Oasis`, no
-   administrator rights needed) or **Browse** for another, then **Next**. Plan for about
-   700 MB.
-5. **Your ROMs:** **Browse** to your ROM (`.md`, `.bin` or `.gen`, or a `.zip` with one
-   inside), or drop it on the window. Pick more than one, from different countries, to switch
-   between their languages in the game; **Add** picks more. Each is checked by its SHA-1 at
-   once: a green tick with its language means it is one Setup knows; otherwise Setup says why
-   not (a hack, a version it does not know, a headered `.smd` dump). Then **Install**.
-6. **Installing:** Setup downloads the build tools it needs from their publishers
+   [Releases](https://github.com/OriginalSwayze/beyond-oasis-recomp/releases) and run it. If
+   Windows SmartScreen says it protected your PC (Setup is not code-signed), choose
+   **More info**, then **Run anyway**.
+2. **Your game:** Setup looks for your ROM next to itself and in your Downloads folder. If it
+   does not find it, **Choose** it or drop it on the window. **Add** other countries' versions
+   to switch between their languages in the game. Each is checked by its SHA-1; a hack, or a
+   headered `.smd` dump, is not taken.
+3. **How do you want to play?** Keep **Play from the ROM** (ready in seconds), or pick
+   **Build the game first**: that downloads the build tools from their publishers
    ([Node.js](https://nodejs.org/), [CMake](https://cmake.org/),
    [Ninja](https://ninja-build.org/) and [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw),
-   about 260 MB, each checked against a pinned SHA-256) into the install folder, unless they
-   are already on your PC, then recompiles your ROM to C and builds the game. This takes a
-   few minutes; the bar and the lines under it show where it is.
-7. **Ready to play:** choose whether to put a shortcut on the desktop and start the game,
-   then **Finish**. Beyond Oasis is in the Start menu from now on.
+   about 260 MB, each checked against a pinned SHA-256), takes a few minutes and uses about
+   700 MB.
+4. **Install**, then **Play now**. Beyond Oasis is in the Start menu from now on.
 
-The game, `BeyondOasis.exe`, sits in the install folder with its `settings.ini`, saves and
-save states. Setup copies your ROM into the folder's `rom` folder, so the game keeps
-working if you move or delete the original.
+The game goes to `%LOCALAPPDATA%\Programs\Beyond Oasis` (**Change** picks another folder; no
+administrator rights needed). `BeyondOasis.exe` is right there, with its `settings.ini`, saves
+and save states, and your ROMs are copied into its `rom` folder, so the game keeps working if
+you move or delete the originals. A ROM you put in that folder later is found by itself.
 
-**Updating:** run the newer Setup. It finds the install, offers the ROM it used, and builds
-the game again; your settings, saves and save states stay as they are. (Settings > Apps >
-Beyond Oasis Recomp > Modify does the same with the Setup you have.)
+**Updating:** run the newer Setup. It finds the install and the ROMs it used; your settings,
+saves and save states stay as they are. You can change how you play here too: going from a
+built game to playing from the ROM also removes the build tools.
 
-**Removing:** Settings > Apps > Beyond Oasis Recomp > Uninstall. It removes the game, its
-build tools and the shortcuts, and asks whether to keep your settings, saves and save
-states. Your ROM file elsewhere is never touched.
+**Removing:** Settings > Apps > Beyond Oasis Recomp > Uninstall. It removes the game and the
+shortcuts, and asks whether to keep your settings, saves and save states. Your ROM file
+elsewhere is never touched.
 
 **If the install stops**, Setup shows the reason, and **Back** lets you try again. The
-usual causes: no internet connection while it downloads the tools, or security software
-holding a file it has just written (try again, or add an exception for the install folder).
+usual causes: the game is still running, no internet connection while it downloads the build
+tools, or security software holding a file it has just written (try again, or add an exception
+for the install folder).
 
 ### Without the installer
 
-`Beyond-Oasis-Recomp-<version>.zip` on the same page holds the same files to build by hand
-(not "Source code": that leaves out the third-party code the build needs). Unzip it
-somewhere with a short path, double-click **Build Beyond Oasis.bat** and pick your ROM when
-asked. It downloads the same tools into a `toolchain` folder next to it (after asking),
-builds the game into `build/cmake/BeyondOasis.exe` and puts a **Beyond Oasis** shortcut on
-your desktop. After that, double-clicking the .bat just starts the game. To update, unzip
-the new release over the old folder and run it again: it rebuilds first. (`tools\builder.ps1
--Rebuild` builds in any case.)
+Download `Beyond-Oasis-Recomp-<version>.zip` from the same page, unzip it, put your ROM in its
+`rom` folder and open `BeyondOasis.exe`. (A ROM in your Downloads folder is found too, and
+with none the launcher opens so you can pick or drop one.) To update, unzip the new version
+over the old folder: your settings, saves and save states are kept, also from an older version
+built with the .bat.
 
-**Game launchers** (Quiver, LaunchBox, Steam and so on): point them at `BeyondOasis.exe`, in
-the folder Setup installed to or in `build\cmake`, not at the .bat. Add `--no-launcher` to its
-arguments to go straight into the game.
+**Game launchers** (Quiver, LaunchBox, Steam and so on): point them at `BeyondOasis.exe`, at
+the top of the folder. Add `--no-launcher` to its arguments to go straight into the game.
+
+### Building it yourself
+
+`Beyond-Oasis-Builder-<version>.zip` holds the files to build the game by hand (not "Source
+code": that leaves out the third-party code the build needs). Unzip it somewhere with a short
+path, double-click **Build Beyond Oasis.bat** and pick your ROM when asked. It downloads the
+same tools into a `toolchain` folder next to it (after asking), builds the game, and puts
+`BeyondOasis.exe` at the top of the folder and a **Beyond Oasis** shortcut on your desktop.
+After that, double-clicking the .bat just starts the game; after an update it rebuilds first
+(`tools\builder.ps1 -Rebuild` builds in any case).
 
 To build it fully by hand instead, see [Usage](#usage).
 
@@ -96,16 +100,18 @@ To build it fully by hand instead, see [Usage](#usage).
 
 ## Testing
 
-The native build must behave exactly like the interpreter. Two checks:
+The built game must behave exactly like the interpreter, which is also what plays the game from
+the ROM. Three checks:
 
 ```
 BeyondOasis.exe --headless 6000 --verify <rom>        # every block vs. the interpreter: registers, flags, RAM, VDP, cycles
 BeyondOasis.exe --headless 6000 --hash-log a.log <rom>
 BeyondOasis.exe --headless 6000 --hash-log b.log --interpret <rom>
                                                       # a.log and b.log must be identical
+BeyondOasis.exe --headless 1 --patch-check <rom>      # every patched instruction vs. its stand-in for play from the ROM
 ```
 
-Run both checks with `--widescreen 0`: the widescreen patches change the game on purpose.
+Run the first two with `--widescreen 0`: the widescreen patches change the game on purpose.
 
 Headless runs start from blank save RAM and never write `save.srm`, so tests play the same
 whatever you have saved, and never touch your save.
@@ -711,6 +717,19 @@ The game draws a 320-pixel screen; widescreen adds up to 80 pixels on each side
 3. While you play, the runtime records which code ran (`coverage.bin`); the
    tracer uses it to find code it could not discover statically.
 
+## Playing from the ROM
+
+`cmake -DFROM_ROM=ON` builds without any ROM and without game code: `tools/recomp.mjs --from-rom`
+writes only each version's hook addresses, and the dispatcher (`runtime/src/machine.c`) runs
+the 68000 code an instruction at a time through the interpreter. The engine's hooks work as in
+a build with the code in it. The single instructions the recompiler changes
+(`config/patches.json`: widescreen, the cheats, the randomizer) have hand-written stand-ins in
+`runtime/src/patched.c`; `--patch-check` compares each one with the recompiled code on random
+input. `tools/package.sh` makes the ready-to-play zip of it.
+
+Both take about 2 ms a game frame, and the same input gives the same game state and picture on
+every frame.
+
 ## Usage
 
 You need:
@@ -809,7 +828,7 @@ maps are kept in `automap.bin`.
 
 ## Third-party code
 
-* [Musashi](https://github.com/kstenerud/Musashi) (MIT): 68000 interpreter fallback
+* [Musashi](https://github.com/kstenerud/Musashi) (MIT): 68000 interpreter, for playing from the ROM and for code not recompiled
 * [SDL2](https://github.com/libsdl-org/SDL) (zlib): window, input, audio
 * [z80](https://github.com/superzazu/z80) (MIT): Z80 sound CPU
 * [ymfm](https://github.com/aaronsgiles/ymfm) (BSD-3-Clause): YM2612 FM synthesis
